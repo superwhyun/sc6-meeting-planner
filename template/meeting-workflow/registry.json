@@ -1,0 +1,254 @@
+{
+  "version": 1,
+  "generatedAt": "2026-11-14T00:00:00Z",
+  "templates": [
+    {
+      "id": "calling-notice-sc6-v1",
+      "docType": "calling_notice",
+      "file": "template/meeting-workflow/calling-notice-sc6-workflow-v1.docx",
+      "status": "derived_from_user_sample",
+      "source": {
+        "file": "user-provided calling notice sample (kept outside the repository)",
+        "sha256": "f7f084fc9592ce66a911090841b9a0877eb7c9486c5a8aa42322e0e03a3ecd64"
+      },
+      "transforms": [
+        "P000 머리글 문서번호 → {{doc_header}} (사용자 입력 번호 또는 Nxxx)",
+        "P002 Title의 위원회/작업반·회의 종류·개최지·기간 → placeholder",
+        "P003 Source(컨비너 이름) → {{source}}",
+        "P006 Notice 제목의 작업반·회의 종류 → placeholder",
+        "P008 승인 근거(결의 번호·직전 회의 시기/장소)와 개최 월 → {{authority}}, {{meeting_month}}",
+        "P010 회의 일자(요일 포함) → {{meeting_date_long}}",
+        "P012/P013 장소명·주소 → {{venue_name}}, {{venue_address}}",
+        "P014 물류 안내 문서 참조 → {{#logistics_refs}} 문단 루프",
+        "P017-P022 주제 6개 → {{#topics}} 문단 루프(첫 항목 서식 재사용)",
+        "P027 등록 안내의 작업반·참석 방식·등록 마감·GD 안내 → placeholder",
+        "P028 등록 URL 하이퍼링크 → {{registration_url}} (하이퍼링크 문자 스타일 유지, 렌더 후 링크 재생성)",
+        "P029 개별 전문가 초청 안내 → {{#invitation_section}} 조건 루프",
+        "P030-P036 컨비너/호스트 연락처 → {{#contacts}} 루프(name_line, email, phone_line)",
+        "P038 기고 제출 수신자·마감일 → {{contribution_recipients}}, {{contributions_deadline}}",
+        "P041-P043 원격 참석 안내·URL → {{#remote_participation}} 루프, {{#other_notes}} 추가",
+        "P045-P074 Annex A 초청 등록 양식 → {{#annex_a}} 조건 루프(양식 칸은 빈칸 유지)",
+        "P075 고정 쪽번호 '2' → PAGE 필드",
+        "word/_rels 하이퍼링크 관계 6개(회의 URL·메일) 제거",
+        "docProps 작성자/수정자/날짜 일반화"
+      ],
+      "linkifyStyle": "a8",
+      "description": "JTC 1/SC 6 working-group Calling Notice derived from the user's real sample: header number, title, source, notice, authority (resolution), meeting date with weekdays, venue/address, logistics references, topics, registration (deadline, URL, GD/National Body note), optional individual-expert invitation paragraph and Annex A blank registration form, contacts, contributions recipients/deadline, remote participation. Loops set to [] are omitted. Annex A form fields stay blank.",
+      "sha256": "e3980ba348eca13c43269e4faf17b755dff3179b365263cdb513e673b3c084df",
+      "placeholders": [
+        "doc_header",
+        "committee_group",
+        "meeting_kind",
+        "location_phrase",
+        "meeting_dates",
+        "source",
+        "group_short",
+        "authority",
+        "group",
+        "meeting_month",
+        "meeting_date_long",
+        "venue_name",
+        "venue_address",
+        "logistics_refs",
+        "topics",
+        "attendance_mode",
+        "registration_deadline",
+        "gd_note",
+        "registration_url",
+        "invitation_section",
+        "contacts",
+        "contribution_recipients",
+        "contributions_deadline",
+        "remote_participation",
+        "other_notes",
+        "annex_a"
+      ]
+    },
+    {
+      "id": "draft-agenda-sc6-wg7-v1",
+      "docType": "draft_agenda",
+      "file": "template/meeting-workflow/template-agenda-sc6-wg7.docx",
+      "status": "local_copy",
+      "source": {
+        "file": "/home/whyun/SERVICE/filldoc/template/template-agenda-sc6-wg7.docx",
+        "sha256": "ddc5640e652e2eb57afd726c190505a6092f731d9597389b66dad1ae2c3778a9"
+      },
+      "transforms": [
+        "Preserve the original item tables and Latest N-Doc base references.",
+        "Annex A holds online access details and Annex B the time plan; values that are not saved yet are written as TBD.",
+        "Annex B table: Date | Session | Group | Items (four sessions per day: AM 1, AM 2, PM 1, PM 2; no times). Consecutive equal Date cells are merged vertically after rendering."
+      ],
+      "description": "Draft Agenda: original agenda layout and each item's base Latest N-Doc. Annex A holds online access details and Annex B the draft time plan (Date, Session, Group, Items; no times). Missing values are TBD. Current-meeting Contributions rows are reserved for the separate Final Agenda form.",
+      "sha256": "c43428962515546b2498ccc25061e21762155b3ab6ba44b77c1f35766162934b",
+      "placeholders": [
+        "group_id",
+        "doc_number",
+        "draft_stage",
+        "meeting_venue",
+        "meeting_date",
+        "convenor_name",
+        "voting_summary",
+        "liaison_statements",
+        "joint_items",
+        "active_items",
+        "pwi_items",
+        "projects",
+        "decisions_actions",
+        "assessment_date",
+        "pwi_over_2y",
+        "next_plenary",
+        "pwi_near_2y",
+        "future_works",
+        "new_proposals",
+        "future_meetings",
+        "other_business",
+        "remote_participation",
+        "time_plan_title",
+        "time_plan"
+      ],
+      "mergeColumnHeader": "Date"
+    },
+    {
+      "id": "final-agenda-sc6-wg7-v1",
+      "docType": "final_agenda",
+      "file": "template/meeting-workflow/template-final-agenda-sc6-wg7.docx",
+      "status": "local_copy",
+      "source": {
+        "file": "template/meeting-workflow/template-agenda-sc6-wg7.docx",
+        "sha256": "a2b58fec41c45576b6c3c883bf287a29ef554f99f84461292445019c9bd956c1"
+      },
+      "transforms": [
+        "Extend the Draft Agenda item tables with a Contributions row immediately after each joint/active/PWI base-document row.",
+        "Annex A holds Zoom access and Annex B the time plan, same layout as the Draft (Date | Session | Group | Items, no times, Date merged vertically after rendering).",
+        "Section 4 General issues: bullet list {{#general_issues}} \"[doc_no] title\" (e.g. [SC 6/N1234] ..., [WG 7/N612] ...) below the voting summary.",
+        "Section 5: fixed [TBD] bullets replaced by {{#previous_results}} \"[doc_no] title\" bullets."
+      ],
+      "description": "Final Agenda: Draft Agenda layout plus a Contributions row directly after each item's Latest N-Doc, containing current-meeting contribution numbers and titles. Section 4 lists registered general documents (not tied to a project, liaison or new proposal) as \"[SC 6/Nxxxx] title\" or \"[WG 7/Nxxx] title\" bullets. Annex A has Zoom details and Annex B the time plan (Date, Session, Group, Items).",
+      "sha256": "3a961370e5e7c2bcf75b08ca31b6cdef963ee267c4334dead43322acc11bb563",
+      "placeholders": [
+        "group_id",
+        "doc_number",
+        "draft_stage",
+        "meeting_venue",
+        "meeting_date",
+        "convenor_name",
+        "voting_summary",
+        "general_issues",
+        "previous_results",
+        "liaison_statements",
+        "joint_items",
+        "active_items",
+        "pwi_items",
+        "projects",
+        "decisions_actions",
+        "assessment_date",
+        "pwi_over_2y",
+        "next_plenary",
+        "pwi_near_2y",
+        "future_works",
+        "new_proposals",
+        "future_meetings",
+        "other_business",
+        "remote_participation",
+        "time_plan_title",
+        "time_plan"
+      ],
+      "mergeColumnHeader": "Date"
+    },
+    {
+      "id": "wg-recommendations-v1",
+      "docType": "draft_recommendations",
+      "file": "template/meeting-workflow/wg-recommendations-workflow-v1.docx",
+      "status": "workflow_copy",
+      "source": {
+        "file": "template/template-wg-recommendations.docx",
+        "sha256": "d723438debd2e306c7866292add9a692eb0dd1c13ee08358abd3cb04eea5f489"
+      },
+      "transforms": [
+        "Optional omnibus table per entry: {{#items_table}}{{caption}} + table rows {{#rows}} ref | item_title | wg | target | justification {{/rows}}{{/items_table}} (empty array = no table).",
+        "Title:/Source: 뒤 탭 문자 추가(내어쓰기 정렬 복원)",
+        "별도 {{closing_action}} 이탤릭 문단 제거(후속 조치·초청·안내 문장은 {{description}}에 포함)",
+        "{{#recommendations}} 반복 끝 빈 문단 추가(권고 간 줄바꿈 구분)",
+        "Seongnam WG7 Draft Recommendations 실문서 형식에 맞춰 placeholder 안내문 및 docProps 정리"
+      ],
+      "description": "WG Draft Recommendations: numbered recommendations (WG7.1...) with title, description, optional bullet sub-items, and clean spacing between recommendations.",
+      "sha256": "c6f8493d5afd3327c21a7e4d425c806146ab6d2e03972c1026b71abec62d51c3",
+      "placeholders": [
+        "doc_number",
+        "doc_title",
+        "source",
+        "intro",
+        "recommendations",
+        "items",
+        "items_table",
+        "rows"
+      ]
+    },
+    {
+      "id": "sc-resolutions-proposed-v1",
+      "docType": "draft_resolutions",
+      "file": "template/meeting-workflow/sc-resolutions-proposed-v1.docx",
+      "status": "proposed_requires_user_review",
+      "source": {
+        "file": "template/meeting-workflow/wg-recommendations-workflow-v1.docx",
+        "sha256": "a56d8422b50136891445215dfc722f63288a365d4cf8c842e74b039285b5c582"
+      },
+      "transforms": [
+        "Optional omnibus table per entry: {{#items_table}}{{caption}} + table rows {{#rows}} ref | item_title | wg | target | justification {{/rows}}{{/items_table}} (empty array = no table).",
+        "PROPOSED 양식: 저장소/계획 범위에서 실제 SC 결의 샘플을 찾지 못해 Recommendations 서식 기반으로 새로 구성 — 사용자 검토 필요, 공식 양식 아님",
+        "제목/출처 → Draft resolutions 용 placeholder, intro → {{status_note}}",
+        "항목 → 'Draft Resolution {{no}}' + {{operative_text}} + 근거/프로젝트/에디터/기한 {{#details}} 글머리표"
+      ],
+      "description": "PROPOSED (not official) form for SC-level DRAFT resolutions: number, title, operative text, details (projects/editors/due) and support references. Output must say Draft and must not state adoption.",
+      "sha256": "f1c457ab552e2912aaeaead3b1657198e4e77ce6e3786b3fbecfb918d5b3a74a",
+      "placeholders": [
+        "doc_number",
+        "doc_title",
+        "source",
+        "status_note",
+        "resolutions",
+        "details",
+        "items_table",
+        "rows"
+      ]
+    },
+    {
+      "id": "sc6-meeting-minutes-v1",
+      "docType": "meeting_minutes",
+      "file": "template/meeting-workflow/sc6-meeting-minutes-workflow-v1.docx",
+      "status": "workflow_copy",
+      "source": {
+        "file": "template/template-miutes-jtc 1-sc 6.docx",
+        "sha256": "cd5a8d03bfada9af877b58c0f77fe9e75f8559e64f9dedd687d67551ef46d366"
+      },
+      "transforms": [
+        "header1/header2 고정 AHG 4 N18·N17 및 2026-02-24 → {{group-id}}, {{submission-date}} placeholder",
+        "Welcome 본문 고정 [SC6_AHG4_N14] 및 외부 링크 제거 → {{agenda-doc-number}}",
+        "여러 문단에 걸친 placeholder 태그를 단일 문단으로 정리",
+        "서명란 고정 이름/날짜 → {{convenor-name}}, {{group-id}}, {{submission-date}}",
+        "Annex A 고정 AHG 4 회의/Zoom/일정/안건 → {{group-id}}, {{group-name}}, {{meeting-date}}, {{meeting-venue}}, {{annex-remote-info}}, {{annex-agenda}}",
+        "docProps 작성자 일반화 및 AHG 4 전용 하이퍼링크 관계 제거"
+      ],
+      "description": "ISO/IEC JTC 1/SC 6 Meeting Minutes with Annex A (venue, remote access, agenda): participants, welcome & ISO/IEC Codes of Conduct, background overview, discussions, presentation reference, next meeting, actions and Annex A.",
+      "sha256": "e41ee812d9f5a96493d5222bc491ec2e2140e63672cfb20f26ecf46a724997f6",
+      "placeholders": [
+        "group-id",
+        "group-name",
+        "meeting-num",
+        "meeting-date",
+        "meeting-venue",
+        "convenor-name",
+        "participants-list",
+        "agenda-doc-number",
+        "meeting-background",
+        "meeting-details",
+        "meeting-material-number",
+        "next-meeting-details",
+        "action-plan",
+        "submission-date",
+        "annex-remote-info",
+        "annex-agenda"
+      ]
+    }
+  ]
+}

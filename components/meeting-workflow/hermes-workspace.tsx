@@ -1,0 +1,387 @@
+"use client"
+
+import { useCallback, useEffect, useRef, useState } from "react"
+
+import { Button } from "@/components/ui/button"
+import { Input } from "@/components/ui/input"
+import { Label } from "@/components/ui/label"
+import { Textarea } from "@/components/ui/textarea"
+import type { AgentArtifact, AgentJob, MeetingInput } from "@/lib/meeting-workflow/agent/jobs"
+import type { JobProgress } from "@/lib/meeting-workflow/agent/progress"
+import { AGENT_TASKS, AGENT_TASK_LABELS, NON_WG_HIDDEN_TASKS, taskPromptFor, type AgentTask } from "@/lib/meeting-workflow/agent/prompt"
+import { meetingGroupType, type GroupType, type Meeting, type MeetingInput as MeetingFormInput } from "@/lib/meeting-workflow/schemas"
+import { INPUT_EXTS, MAX_INPUT_BYTES, MAX_UPLOAD_FILES, MAX_UPLOAD_TOTAL_BYTES } from "@/lib/meeting-workflow/file-limits"
+import { formatLocalDateTime } from "@/lib/meeting-workflow/format"
+import { Trash2 } from "lucide-react"
+import { api } from "./api"
+import { JobProgressView } from "./job-progress"
+import { MeetingFileDropzone } from "./meeting-file-dropzone"
+import { MeetingMinutesNotes } from "./meeting-minutes-notes"
+import { InputContributions } from "./input-contributions"
+import { MeetingTemplateControls } from "./meeting-template-controls"
+
+type Overview = { jobs: Array<AgentJob & { progress?: JobProgress }>; inputs: MeetingInput[]; documents: AgentArtifact[] }
+type Draft = { prompt: string; inputIds: string[]; parentJobId?: string; wgListId?: string; scListId?: string }
+type ListSlot = "wgListId" | "scListId"
+const LIST_SLOTS: Array<{ key: ListSlot; label: string; hint: string }> = [
+  { key: "wgListId", label: "1. WG 문서 목록 (CSV)", hint: "목록의 모든 문서가 어젠다에 반영됩니다." },
+  { key: "scListId", label: "2. SC 문서 목록 (CSV)", hint: "4·5·6절에 해당하는 문서만 반영됩니다." },
+]
+const defaultDraft = (task: AgentTask, groupType: GroupType = "WG"): Draft => ({ prompt: taskPromptFor(task, groupType), inputIds: [] })
+const ACTIVE = ["queued", "running"]
+const download = (meetingId: string, id: string) => `/api/meetings/${meetingId}/artifacts/${id}/download`
+
+type CallingNoticeFieldDef = {
+  key: Exclude<keyof MeetingFormInput, "agendaItems" | "timetable" | "mode">
+  label: string
+  type?: string
+  placeholder?: string
+  when?: (m: Meeting) => boolean
+}
+
+const CALLING_NOTICE_FIELDS: CallingNoticeFieldDef[] = [
+  { key: "authority", label: "승인 근거 결의안 (Authority)", placeholder: "the Resolution 6.1.2 of JTC 1/SC 6 August 2025 meeting in Jeonju, Korea" },
+  { key: "docNumber", label: "문서번호 (선택, 미입력 시 Nxxx)", placeholder: "N580" },
+  { key: "startDate", label: "시작일", type: "date" },
+  { key: "endDate", label: "종료일", type: "date" },
+  { key: "country", label: "국가", when: (m) => m.mode !== "virtual" },
+  { key: "city", label: "도시", when: (m) => m.mode !== "virtual" },
+  { key: "venue", label: "회의장 이름", placeholder: "Sunport Hall Takamatsu", when: (m) => m.mode !== "virtual" },
+  { key: "venueAddress", label: "회의장 주소", placeholder: "2-1 Sunport, Takamatsu, Kagawa, Japan", when: (m) => m.mode !== "virtual" },
+  { key: "logisticsRef", label: "Practical information 참조 문서 (선택)", placeholder: "SC 6 N18900 - Practical information", when: (m) => m.mode !== "virtual" },
+  { key: "zoomUrl", label: "Zoom·온라인 회의 링크", type: "url", placeholder: "https://…", when: (m) => m.mode !== "in_person" },
+  { key: "convenor", label: "의장·컨비너" },
+  { key: "convenorContact", label: "의장·컨비너 연락처(이메일·전화)" },
+  { key: "hostName", label: "주최 측 담당자(Host)", when: (m) => m.mode !== "virtual" },
+  { key: "hostContact", label: "주최 측 연락처(이메일·전화)", when: (m) => m.mode !== "virtual" },
+  { key: "secretariatContact", label: "SC 간사(Secretariat) 이름·이메일", placeholder: "Ms. Se Jin Kim (sejin7120@tta.or.kr)" },
+  { key: "registrationDeadline", label: "참가 등록 마감일", type: "date" },
+  { key: "registrationUrl", label: "참가 등록 URL", type: "url", placeholder: "https://sd.iso.org/meetings/…" },
+  { key: "contributionsDeadline", label: "기고서 제출 마감일", type: "date" },
+]
+
+export function HermesWorkspace({
+  meetingId,
+  meeting,
+  generationBlocked = false,
+  onMeetingChange,
+}: {
+  meetingId: string
+  meeting?: Meeting
+  generationBlocked?: boolean
+  onMeetingChange?: (meeting: Meeting) => void
+}) {
+  const [data, setData] = useState<Overview | null>(null)
+  const [task, setTask] = useState<AgentTask>("calling_notice")
+  const [showContributions, setShowContributions] = useState(false)
+  const [drafts, setDrafts] = useState<Partial<Record<AgentTask, Draft>>>({})
+  const [busy, setBusy] = useState(false)
+  const uploading = useRef(false)
+  const [message, setMessage] = useState("")
+  const [error, setError] = useState("")
+  const [connection, setConnection] = useState("")
+  const [cnPatch, setCnPatch] = useState<Partial<Record<CallingNoticeFieldDef["key"], string>>>({})
+  const [showAllCnFields, setShowAllCnFields] = useState(false)
+  const groupType: GroupType = meeting ? meetingGroupType(meeting) : "WG"
+  const draft = drafts[task] ?? defaultDraft(task, groupType)
+  const visibleTasks = AGENT_TASKS.filter((t) => groupType === "WG" || !NON_WG_HIDDEN_TASKS.includes(t))
+  function edit(patch: Partial<Draft>) { setDrafts((all) => ({ ...all, [task]: { ...draft, ...patch } })) }
+  const load = useCallback(async () => {
+    const res = await api<Overview>(`/api/meetings/${meetingId}/agent-jobs`)
+    if (res.ok) { setData(res.body); setError("") }
+    else setError(res.error)
+  }, [meetingId])
+  useEffect(() => {
+    const initial = setTimeout(() => void load(), 0)
+    const timer = setInterval(() => void load(), 3000)
+    return () => { clearTimeout(initial); clearInterval(timer) }
+  }, [load])
+  useEffect(() => {
+    let active = true
+    api<{ configured: boolean; worker: { running: boolean } }>("/api/hermes/status").then((res) => {
+      if (active && res.ok) setConnection(!res.body.configured ? "Hermes 연결 설정이 필요합니다." : !res.body.worker.running ? "실행 worker가 꺼져 있습니다. 요청은 대기열에 보관됩니다." : "")
+    })
+    return () => { active = false }
+  }, [])
+  async function saveCallingNoticeFields(): Promise<boolean> {
+    if (!meeting) return true
+    const entries = Object.entries(cnPatch).filter(([k, v]) => v !== undefined && v !== (meeting[k as CallingNoticeFieldDef["key"]] ?? ""))
+    if (entries.length === 0) return true
+    const patchObj = Object.fromEntries(entries)
+    const res = await api<{ meeting: Meeting }>(`/api/meetings/${meetingId}`, {
+      method: "PUT",
+      json: { ...meeting, ...patchObj, expectedVersion: meeting.version },
+    })
+    if (!res.ok) {
+      setMessage(res.error)
+      return false
+    }
+    onMeetingChange?.(res.body.meeting)
+    setCnPatch({})
+    setMessage("추가 입력한 회의 정보를 저장했습니다.")
+    return true
+  }
+  async function upload(files: File[]) {
+    if (!files.length || busy || uploading.current) return
+    if (files.length > MAX_UPLOAD_FILES || files.length + draft.inputIds.length > 20) { setMessage("첨부 자료는 최대 20개까지 선택할 수 있습니다."); return }
+    if (files.reduce((sum, file) => sum + file.size, 0) > MAX_UPLOAD_TOTAL_BYTES) { setMessage("한 번에 첨부할 파일의 총 크기는 50MB 이하여야 합니다."); return }
+    for (const file of files) {
+      if (!(INPUT_EXTS as readonly string[]).includes(file.name.split(".").pop()?.toLowerCase() ?? "")) { setMessage(`${file.name}: 지원하지 않는 파일 형식입니다.`); return }
+      if (file.size === 0 || file.size > MAX_INPUT_BYTES) { setMessage(`${file.name}: 비어 있지 않은 10MB 이하 파일을 첨부하세요.`); return }
+    }
+    const target = task
+    uploading.current = true
+    setBusy(true)
+    try {
+      const form = new FormData()
+      for (const file of Array.from(files)) form.append("files", file)
+      const res = await api<{ inputs: MeetingInput[]; agendaSync?: { addedCount: number; updatedCount: number }; meeting?: Meeting }>(`/api/meetings/${meetingId}/inputs`, { form })
+      if (res.ok) {
+        if (res.body.meeting) onMeetingChange?.(res.body.meeting)
+        setDrafts((all) => {
+          const current = all[target] ?? defaultDraft(target, groupType)
+          return { ...all, [target]: { ...current, inputIds: [...new Set([...current.inputIds, ...res.body.inputs.map((f) => f.id)])] } }
+        })
+        const addedAgenda = res.body.agendaSync?.addedCount ?? 0
+        setMessage(
+          addedAgenda > 0
+            ? `파일을 첨부했습니다. (${res.body.inputs.length}개 · 기고서 ${addedAgenda}건을 Meeting Minutes 논의 기록에 등록)`
+            : `파일을 첨부했습니다. (${res.body.inputs.length}개)`,
+        )
+        await load()
+      } else setMessage(res.error)
+    } finally { uploading.current = false; setBusy(false) }
+  }
+  async function uploadList(slot: ListSlot, file: File | undefined) {
+    if (!file || busy || uploading.current) return
+    if (file.name.split(".").pop()?.toLowerCase() !== "csv") { setMessage(`${file.name}: CSV 파일만 올릴 수 있습니다.`); return }
+    if (file.size === 0 || file.size > MAX_INPUT_BYTES) { setMessage(`${file.name}: 비어 있지 않은 10MB 이하 파일을 올리세요.`); return }
+    uploading.current = true
+    setBusy(true)
+    try {
+      const form = new FormData()
+      form.append("files", file)
+      const res = await api<{ inputs: MeetingInput[]; meeting?: Meeting }>(`/api/meetings/${meetingId}/inputs`, { form })
+      if (!res.ok) { setMessage(res.error); return }
+      if (res.body.meeting) onMeetingChange?.(res.body.meeting)
+      const id = res.body.inputs[0]?.id
+      setDrafts((all) => ({ ...all, final_agenda: { ...(all.final_agenda ?? defaultDraft("final_agenda", groupType)), [slot]: id } }))
+      setMessage(`${file.name}을(를) 올렸습니다.`)
+      await load()
+    } finally { uploading.current = false; setBusy(false) }
+  }
+  async function remove(kind: "inputs" | "artifacts", id: string, name: string) {
+    if (!confirm(`${name}\n\n이 ${kind === "inputs" ? "첨부 파일" : "문서"}을 삭제할까요? 되돌릴 수 없습니다.`)) return
+    setBusy(true)
+    try {
+      const res = await api(`/api/meetings/${meetingId}/${kind}/${id}`, { method: "DELETE" })
+      if (!res.ok) { setMessage(res.error); return }
+      setDrafts((all) => Object.fromEntries(Object.entries(all).map(([k, d]) => [k, d && { ...d, inputIds: d.inputIds.filter((i) => i !== id), wgListId: d.wgListId === id ? undefined : d.wgListId, scListId: d.scListId === id ? undefined : d.scListId }])))
+      setMessage(`${name}을(를) 삭제했습니다.`)
+      await load()
+    } finally { setBusy(false) }
+  }
+  async function submit() {
+    setBusy(true)
+    try {
+      if (task === "calling_notice") {
+        const ok = await saveCallingNoticeFields()
+        if (!ok) return
+      }
+      const noAttach = task === "calling_notice" || task === "draft_agenda"
+      const res = await api<{ job: AgentJob; deduplicated: boolean }>(`/api/meetings/${meetingId}/agent-jobs`, {
+        json: {
+          task,
+          instruction: draft.prompt,
+          inputIds: noAttach ? [] : task === "final_agenda" ? [draft.wgListId, draft.scListId] : draft.inputIds.filter((id) => data?.inputs.some((f) => f.id === id)),
+          parentJobId: draft.parentJobId,
+        },
+      })
+      if (res.ok) {
+        setMessage(res.body.deduplicated ? "진행 중인 같은 요청을 표시합니다." : "Hermes에 요청했습니다.")
+        edit({ parentJobId: undefined, inputIds: [], wgListId: undefined, scListId: undefined })
+        await load()
+      } else setMessage(res.error)
+    } finally { setBusy(false) }
+  }
+  async function action(job: AgentJob, name: "cancel" | "ack-unknown") {
+    setBusy(true)
+    try {
+      const res = await api(`/api/meetings/${meetingId}/agent-jobs/${job.id}/${name}`, { json: {} })
+      if (!res.ok) setMessage(res.error)
+      await load()
+    } finally { setBusy(false) }
+  }
+  const jobs = data?.jobs.filter((j) => j.task === task) ?? []
+  const activeJob = jobs.find((j) => ACTIVE.includes(j.status))
+  const latestJob = jobs[0]
+  const documents = data?.documents.filter((d) => d.task === task) ?? []
+  const noAttachmentStage = task === "calling_notice" || task === "draft_agenda"
+  const listFile = (id?: string) => (id ? data?.inputs.find((f) => f.id === id) : undefined)
+  const listsMissing = task === "final_agenda" && (!listFile(draft.wgListId) || !listFile(draft.scListId))
+  const attachedFiles = (data?.inputs ?? []).filter((f) => draft.inputIds.includes(f.id))
+  const resolutionsSrcTask = groupType === "WG" ? "draft_recommendations" : "meeting_minutes"
+  const resolutionsSrcLabel = groupType === "WG" ? "Recommendations" : "Meeting Minutes"
+  const latestRecommendation = data?.documents.find((d) => d.task === resolutionsSrcTask)
+  const recommendationMissing = task === "draft_resolutions" && !latestRecommendation
+  const applicableCnFields = meeting ? CALLING_NOTICE_FIELDS.filter((f) => !f.when || f.when(meeting)) : []
+  const missingCnFields = meeting
+    ? applicableCnFields.filter((f) => !(meeting[f.key] ?? "").trim())
+    : []
+  const visibleCnFields = showAllCnFields ? applicableCnFields : missingCnFields
+  const hasUnsavedCnPatch =
+    !!meeting &&
+    Object.entries(cnPatch).some(([k, v]) => v !== undefined && v !== (meeting[k as CallingNoticeFieldDef["key"]] ?? ""))
+  return (
+    <div className="space-y-5">
+      <nav aria-label="문서 단계" className="flex flex-wrap gap-2">{visibleTasks.flatMap((stage) => {
+        const tab = <Button key={stage} variant={!showContributions && task === stage ? "default" : "outline"} aria-current={!showContributions && task === stage ? "page" : undefined} onClick={() => { setTask(stage); setShowContributions(false); setMessage("") }} disabled={busy}>{AGENT_TASK_LABELS[stage]}</Button>
+        // Draft Agenda와 Final Agenda 사이: 기고서 접수 탭(문서 생성 없음)
+        return stage === "final_agenda"
+          ? [<Button key="contributions" variant={showContributions ? "default" : "outline"} aria-current={showContributions ? "page" : undefined} onClick={() => { setShowContributions(true); setMessage("") }} disabled={busy}>Input Contribution</Button>, tab]
+          : [tab]
+      })}</nav>
+      {connection ? <p className="text-sm text-muted-foreground" role="status">{connection}</p> : null}
+      {error ? <p role="alert" className="text-sm text-red-600">{error}</p> : null}
+      {showContributions ? <InputContributions meetingId={meetingId} meeting={meeting} onMeetingChange={onMeetingChange} /> : <>
+      <section className="space-y-4 rounded-lg border p-4" aria-label="문서 생성">
+        <h2 className="font-semibold">{AGENT_TASK_LABELS[task]} 작성</h2>
+        <MeetingTemplateControls key={`${task}/${groupType}`} task={task} groupType={groupType} disabled={busy} />
+        {task === "calling_notice" && meeting ? (
+          <div className="space-y-3 rounded border bg-muted/20 p-3" data-testid="calling-notice-missing-fields">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-medium">
+                  Calling Notice 회의 정보 확인 {missingCnFields.length > 0 ? `(미입력 ${missingCnFields.length}개)` : "(모두 입력됨)"}
+                </h3>
+                <p className="text-xs text-muted-foreground">
+                  부족한 정보가 있으면 아래에 추가로 입력하세요.
+                </p>
+              </div>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                disabled={busy}
+                onClick={() => setShowAllCnFields((v) => !v)}
+              >
+                {showAllCnFields ? "미입력 항목만 보기" : "전체 항목 보기"}
+              </Button>
+            </div>
+            {visibleCnFields.length > 0 ? (
+              <div className="grid gap-2.5 sm:grid-cols-2">
+                {visibleCnFields.map((field) => {
+                  const val = cnPatch[field.key] !== undefined ? cnPatch[field.key]! : (meeting[field.key] ?? "")
+                  return (
+                    <div key={field.key} className="space-y-1">
+                      <Label htmlFor={`cn-field-${field.key}`} className="text-xs">{field.label}</Label>
+                      <Input
+                        id={`cn-field-${field.key}`}
+                        type={field.type ?? "text"}
+                        placeholder={field.placeholder}
+                        value={val}
+                        disabled={busy}
+                        onChange={(e) => setCnPatch((prev) => ({ ...prev, [field.key]: e.target.value }))}
+                      />
+                    </div>
+                  )
+                })}
+              </div>
+            ) : null}
+            {hasUnsavedCnPatch ? (
+              <div className="flex items-center gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  disabled={busy}
+                  onClick={() => {
+                    setBusy(true)
+                    void saveCallingNoticeFields().finally(() => setBusy(false))
+                  }}
+                >
+                  회의 정보에 저장
+                </Button>
+                <span className="text-xs text-muted-foreground">문서 생성 버튼을 눌러도 자동 저장된 뒤 요청됩니다.</span>
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+        {task === "final_agenda" ? (
+          <div className="grid gap-3 sm:grid-cols-2" data-testid="final-agenda-lists">
+            {LIST_SLOTS.map((slot) => {
+              const file = listFile(draft[slot.key])
+              return (
+                <div key={slot.key} className="space-y-2 rounded-lg border p-3">
+                  <Label htmlFor={`list-${slot.key}`}>{slot.label} <span className="text-red-600">*</span></Label>
+                  <p className="text-xs text-muted-foreground">{slot.hint}</p>
+                  {file ? (
+                    <div className="flex items-center gap-2 text-sm">
+                      <a href={`/api/meetings/${meetingId}/inputs/${file.id}/download`} className="min-w-0 break-all underline">{file.originalName}</a>
+                      <Button type="button" variant="ghost" size="icon" className="ml-auto h-7 w-7 shrink-0 text-muted-foreground hover:text-red-600" aria-label={`${slot.label} 선택 해제`} disabled={busy} onClick={() => edit({ [slot.key]: undefined })}><Trash2 className="h-4 w-4" aria-hidden="true" /></Button>
+                    </div>
+                  ) : <p className="text-sm text-amber-700">아직 올리지 않았습니다.</p>}
+                  <Input id={`list-${slot.key}`} aria-label={slot.label} type="file" accept=".csv,text/csv" disabled={busy} onChange={(e) => { const f = e.currentTarget.files?.[0]; e.currentTarget.value = ""; void uploadList(slot.key, f) }} />
+                </div>
+              )
+            })}
+          </div>
+        ) : null}
+        {task === "meeting_minutes" && meeting ? <MeetingMinutesNotes meeting={meeting} disabled={busy} onMeetingChange={onMeetingChange} /> : null}
+        {task === "draft_resolutions" ? (
+          <div className="rounded-lg border bg-muted/20 p-3 text-sm" data-testid="resolutions-source">
+            {latestRecommendation
+              ? <p>자동 입력: <a href={download(meetingId, latestRecommendation.id)} className="break-all underline">{latestRecommendation.fileName}</a> <span className="text-muted-foreground">({formatLocalDateTime(latestRecommendation.createdAt)} {resolutionsSrcLabel})</span> — {groupType === "WG" ? "이 중 SC 결의가 필요한 권고만 선별합니다." : "회의록에서 SC에 제안할 결의만 고릅니다."}</p>
+              : <p className="text-amber-700">{resolutionsSrcLabel} 문서가 없습니다. 먼저 {resolutionsSrcLabel}를 만드세요.</p>}
+          </div>
+        ) : null}
+        {!noAttachmentStage && task !== "final_agenda" ? (
+          <div className="space-y-2">
+            <Label htmlFor="meeting-files">{task === "draft_recommendations" ? "추가 결정 사항 첨부 (선택)" : "파일 첨부"}</Label>
+            {task === "draft_recommendations" ? <p className="text-sm text-muted-foreground">Work Items에 저장한 아이템별 결정 사항과 Meeting Minutes 탭의 기고서별 논의 내용·Output N-Doc을 바탕으로 작성합니다. 그 밖의 결정 사항이 있으면 파일로 첨부하세요.</p> : null}
+            <MeetingFileDropzone key={task} disabled={busy} onFiles={upload} />
+            {attachedFiles.length ? <fieldset className="space-y-1"><legend className="text-sm text-muted-foreground">이번 요청에 첨부한 파일</legend>{attachedFiles.map((file) => <div key={file.id} className="flex items-center gap-2 text-sm">
+              <a href={`/api/meetings/${meetingId}/inputs/${file.id}/download`} className="break-all underline">{file.originalName}</a>
+              <Button type="button" variant="ghost" size="icon" className="ml-auto h-7 w-7 shrink-0 text-muted-foreground hover:text-red-600" aria-label={`${file.originalName} 삭제`} disabled={busy} onClick={(e) => { e.preventDefault(); void remove("inputs", file.id, file.originalName) }}><Trash2 className="h-4 w-4" aria-hidden="true" /></Button>
+            </div>)}</fieldset> : null}
+          </div>
+        ) : null}
+        <div className="space-y-2">
+          <Label htmlFor="document-prompt">프롬프트</Label>
+          <Textarea id="document-prompt" rows={6} maxLength={12000} value={draft.prompt} disabled={busy} onChange={(e) => edit({ prompt: e.target.value })} placeholder="첨부 자료로 어떤 문서를 만들지 알려주세요." />
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button onClick={() => void submit()} disabled={busy || generationBlocked || !data || !draft.prompt.trim() || listsMissing || recommendationMissing}>{draft.parentJobId ? "이어서 요청" : "문서 생성"}</Button>
+          {activeJob ? (
+            <Button variant="outline" size="sm" disabled={busy || activeJob.cancelRequested} onClick={() => void action(activeJob, "cancel")}>
+              {activeJob.cancelRequested ? "취소 요청됨" : "취소"}
+            </Button>
+          ) : null}
+          {latestJob?.status === "unknown_execution" && !latestJob.unknownReviewedAt ? (
+            <Button variant="outline" size="sm" disabled={busy} onClick={() => void action(latestJob, "ack-unknown")}>
+              실행 상태 확인함
+            </Button>
+          ) : null}
+        </div>
+        {listsMissing ? <p className="text-sm text-amber-700">WG 문서 목록과 SC 문서 목록 CSV를 모두 올려야 문서를 만들 수 있습니다.</p> : null}
+        {activeJob?.progress ? (
+          <JobProgressView progress={activeJob.progress} startedAt={activeJob.startedAt} createdAt={activeJob.createdAt} active={true} />
+        ) : null}
+        {!activeJob && latestJob?.error ? <p className="text-sm text-red-600">{latestJob.error}</p> : null}
+        {generationBlocked ? <p className="text-sm text-amber-700">시간표 변경사항을 저장하거나 취소한 뒤 문서를 생성하세요.</p> : null}
+        {message ? <p role="status" className="text-sm">{message}</p> : null}
+      </section>
+      <section className="space-y-3" aria-label="생성 문서">
+        <h2 className="font-semibold">생성 문서</h2>
+        {!documents.length ? <p className="text-sm text-muted-foreground">아직 생성된 문서가 없습니다.</p> : null}
+        <ul className="space-y-2">{documents.map((file) => <li key={file.id} className="flex flex-wrap items-center justify-between gap-2 rounded border p-3 text-sm">
+          <a href={download(meetingId, file.id)} className="break-all underline">{file.fileName}</a>
+          <span className="flex items-center gap-1 text-muted-foreground">{formatLocalDateTime(file.createdAt)}
+            <Button type="button" variant="ghost" size="icon" className="h-7 w-7 text-muted-foreground hover:text-red-600" aria-label={`${file.fileName} 삭제`} disabled={busy} onClick={() => void remove("artifacts", file.id, file.fileName)}><Trash2 className="h-4 w-4" aria-hidden="true" /></Button>
+          </span>
+        </li>)}</ul>
+      </section>
+      </>}
+    </div>
+  )
+}

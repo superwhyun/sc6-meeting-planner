@@ -1,0 +1,16 @@
+{
+  "templateId": "sc6-wg7-draft-agenda-workflow-v1",
+  "file": "template/meeting-workflow/agenda-sc6-wg7-workflow-v1.docx",
+  "sha256": "478b33cadbae34af5fa7896029a51fdff6f2a82640e8d82fee55ceb8099895c5",
+  "source": {
+    "file": "template/template-agenda-sc6-wg7.docx",
+    "sha256": "ddc5640e652e2eb57afd726c190505a6092f731d9597389b66dad1ae2c3778a9"
+  },
+  "transforms": [
+    "5절 고정 문장의 'WG 7'·직전 회의 참조를 회의별 입력(previous_results_intro)으로 교체",
+    "8절 제목의 고정 'WG 7'을 {{group_id}}로 교체",
+    "5절 고정 [TBD] 글머리표 2개를 {{#previous_results}} 문단 루프로 교체",
+    "docProps 작성자 계정명을 일반 이름으로 교체"
+  ],
+  "committeeScope": "ISO/IEC JTC 1/SC 6"
+}

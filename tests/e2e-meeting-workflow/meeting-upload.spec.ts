@@ -1,0 +1,51 @@
+import { expect, test } from "@playwright/test"
+
+test("every stage accepts multiple dropped files and keeps its own selection", async ({ page }, info) => {
+  let uploadRequests = 0
+  page.on("request", (r) => { if (r.method() === "POST" && r.url().endsWith("/inputs")) uploadRequests += 1 })
+  await page.goto("/meetings")
+  await page.getByRole("button", { name: "새 회의", exact: true }).click()
+  await page.getByLabel("회의명", { exact: true }).fill(`TEST uploads ${info.project.name} ${Date.now()}`)
+  await page.getByRole("button", { name: "회의 만들기", exact: true }).click()
+  await expect(page.getByTestId("meeting-title")).toBeVisible()
+  const stages = ["Calling Notice", "Draft Agenda", "Final Agenda", "Recommendations", "Resolutions", "Meeting Minutes"]
+  const zone = page.getByRole("group", { name: "파일 끌어놓기", exact: true })
+  const files = page.getByRole("group", { name: "사용할 자료", exact: true })
+  for (const [index, stage] of stages.entries()) {
+    await page.getByRole("button", { name: stage, exact: true }).click()
+    const transfer = await page.evaluateHandle((n) => {
+      const d = new DataTransfer()
+      d.items.add(new File(["TEST DATA first"], `stage-${n}-a.txt`, { type: "text/plain" }))
+      d.items.add(new File(["TEST DATA second"], `stage-${n}-b.md`, { type: "text/markdown" }))
+      return d
+    }, index)
+    await zone.dispatchEvent("dragenter", { dataTransfer: transfer })
+    await expect(zone).toHaveAttribute("data-drag-active", "true")
+    const [response] = await Promise.all([page.waitForResponse((r) => r.request().method() === "POST" && r.url().endsWith("/inputs")), zone.dispatchEvent("drop", { dataTransfer: transfer })])
+    expect(response.status()).toBe(201)
+    await expect(files.getByRole("link", { name: `stage-${index}-a.txt`, exact: true })).toBeVisible()
+    await expect(files.getByRole("link", { name: `stage-${index}-b.md`, exact: true })).toBeVisible()
+    await expect(files.locator('input[type="checkbox"]:checked')).toHaveCount(2)
+    await expect(zone).toHaveAttribute("data-drag-active", "false")
+    await transfer.dispose()
+  }
+  expect(uploadRequests).toBe(5)
+  const invalid = await page.evaluateHandle(() => { const d = new DataTransfer(); d.items.add(new File(["valid"], "good.txt")); d.items.add(new File(["invalid"], "bad.exe")); return d })
+  await zone.dispatchEvent("drop", { dataTransfer: invalid })
+  await expect(page.getByRole("status").filter({ hasText: "지원하지 않는 파일 형식" })).toBeVisible()
+  expect(uploadRequests).toBe(5)
+  await expect(files.getByRole("link")).toHaveCount(10)
+  await invalid.dispose()
+  await page.getByRole("button", { name: stages[0], exact: true }).click()
+  await expect(files.locator('input[type="checkbox"]:checked')).toHaveCount(2)
+  await page.getByLabel("파일 첨부", { exact: true }).setInputFiles([{ name: "picker-a.txt", mimeType: "text/plain", buffer: Buffer.from("TEST A") }, { name: "picker-b.txt", mimeType: "text/plain", buffer: Buffer.from("TEST B") }])
+  await expect(files.getByRole("link", { name: "picker-b.txt", exact: true })).toBeVisible()
+  await expect(files.locator('input[type="checkbox"]:checked')).toHaveCount(4)
+  expect(uploadRequests).toBe(6)
+  page.once("dialog", (d) => void d.accept())
+  await files.getByRole("button", { name: "picker-b.txt 삭제", exact: true }).click()
+  await expect(page.getByRole("status").filter({ hasText: "picker-b.txt을(를) 삭제했습니다" })).toBeVisible()
+  await expect(files.getByRole("link", { name: "picker-b.txt", exact: true })).toHaveCount(0)
+  await expect(files.locator('input[type="checkbox"]:checked')).toHaveCount(3)
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(1)
+})

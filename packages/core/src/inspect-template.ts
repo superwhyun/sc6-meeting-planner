@@ -33,11 +33,11 @@ export function inspectTemplate(buffer: DocumentBytes): TemplateInspection {
   // 형식: {{keyword}}, {{keyword:description}}, {{#array}}, {{/array}}, {{parent.child}}, {{parent.child:description}}
   const text = doc.getFullText()
 
-  // 정규표현식 업데이트: 점(.) 문법 지원
+  // 정규표현식 업데이트: 점(.) 문법 및 태그 내부 공백 지원
   // [1]: #, / 또는 빈 문자열
   // [2]: keyword (parent.child 가능)
   // [3]: description (선택 사항)
-  const simpleRegex = /\{\{([#\/]?)([^\s{}:]+)(?::([^}]+))?\}\}/g
+  const simpleRegex = /\{\{\s*([#\/]?)\s*([^\s{}:]+)\s*(?::([^}]*))?\}\}/g
   const matches = text.matchAll(simpleRegex)
 
   // key를 기준으로 중복 제거하고 description 보존
@@ -141,11 +141,11 @@ export function inspectTemplate(buffer: DocumentBytes): TemplateInspection {
     }
   })
 
-  // strict schema를 위해 루프 필드는 최소 1개 이상의 자식 필드가 필요
+  // 자식 필드가 없는 루프(조건 블록 또는 단순 텍스트 블록 등)는 오류가 아닌 경고로만 기록
   placeholders.forEach((p) => {
     if (p.isLoop && (!p.fields || p.fields.length === 0)) {
-      parseErrors.push(
-        `루프 필드 오류: "${p.key}" 루프에서 필드를 찾지 못했습니다. 예: {{#${p.key}}}{{name}}{{/${p.key}}} 또는 {{${p.key}.name}}`
+      warnings.push(
+        `루프 필드 참고: "${p.key}" 루프 내부에 하위 필드가 없습니다.`
       )
     }
   })
