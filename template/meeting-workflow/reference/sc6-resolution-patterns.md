@@ -14,7 +14,11 @@ wording and table shape as the resolution it will become, so the SC drafting com
   - Leave the other blocks as empty arrays `[]`. Use an empty `caption` when the table needs no title.
   - A cell may contain several lines (for example several project editors): separate them with `\n`.
 - Numbering in the SC plenary: `6.<WG number>.<n>` for WG items (WG 7 → 6.7.1, 6.7.2 …), `6.0.<n>` for general
-  SC items, `6.A.<n>` for appreciation. In draft documents use the template's numbering rule (`Dn` or `WG7.n`).
+  SC items, `6.A.<n>` for appreciation. WG Recommendations use `WG7.n`; draft SC resolutions use the plenary numbering above.
+- Order of draft SC resolutions (as in the plenary resolutions): interim meeting → stage progression / ballots /
+  project changes → PWI lifetime extension → PWI termination → new TR/PWI → circulation → request for comments →
+  documents for information → project editors → liaison representatives → liaison documents; then general SC items
+  (6.0.n); appreciation (6.A.n) last. WG Recommendations follow the meeting minutes order instead.
 - Document references in tables: `6N18799 (WG 7N569)` = SC document number with the WG document number below/in brackets.
 - Be specific (Directives Part 1, 1.9.2 c): every table row names the project/PWI/document/person concerned.
 
@@ -40,14 +44,14 @@ followed by reasons as `details` bullets (or "SC 6 instructs its Committee Manag
 "SC 6 gives authorization for the establishment of a new Preliminary Work Item on <topic>. SC 6 instructs its Committee
 Manager to circulate the document below for study and comment. SC 6 experts are invited to provide comments and
 contributions two weeks before the next SC 6/WG 7 interim meeting."
-`details`: "Scope: …" items.
+`details`: "Scope:" followed by one short `details` entry per scope item (the template adds the bullets). No Justification.
 - `table4`: Document | Designation | Title | Project editors
 
 ### Development of a new Technical Report
 "SC 6 gives authorization for the development of Technical Report as described below. SC 6 instructs its Committee
 Manager to circulate the document to study and comment. SC 6 experts are invited to provide comments and contributions
 two weeks before the next SC 6/WG 7 interim meeting."
-`details`: "Title: …", "Target dates: 36 months", "SDGs: …", "Scope: …".
+`details`: "Title: …", "Target dates: 36 months", "SDGs: …", "Scope:" followed by one short `details` entry per scope item (the template adds the bullets). No Justification.
 - `table4`: Document | Designation | Title | Project editors
 
 ### Stage progression / ballots

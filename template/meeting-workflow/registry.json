@@ -190,24 +190,25 @@
       "id": "sc-resolutions-proposed-v1",
       "docType": "draft_resolutions",
       "file": "template/meeting-workflow/sc-resolutions-proposed-v1.docx",
-      "status": "proposed_requires_user_review",
+      "status": "workflow_copy",
       "source": {
         "file": "template/meeting-workflow/wg-recommendations-workflow-v1.docx",
         "sha256": "a56d8422b50136891445215dfc722f63288a365d4cf8c842e74b039285b5c582"
       },
       "transforms": [
         "Optional tables per entry following the SC 6 resolution patterns (template/meeting-workflow/reference/sc6-resolution-patterns.md): {{#table2}}/{{#table3}}/{{#table4}} each with caption, header cells h1..hN and {{#rows}} c1..cN {{/rows}}; empty arrays = no table.",
-        "PROPOSED 양식: 저장소/계획 범위에서 실제 SC 결의 샘플을 찾지 못해 Recommendations 서식 기반으로 새로 구성 — 사용자 검토 필요, 공식 양식 아님",
+        "Recommendations 서식 기반으로 구성 후, 실제 SC 6 결의문(N18561 London 2025, N18831 Seoul 2026)에 맞춰 그룹 머리글 {{group_heading}}(예: WG 7 Resolutions)과 'Resolution 6.7.n' 번호 형식으로 정리",
         "제목/출처 → Draft resolutions 용 placeholder, intro → {{status_note}}",
-        "항목 → 'Draft Resolution {{no}}' + {{operative_text}} + 근거/프로젝트/에디터/기한 {{#details}} 글머리표"
+        "항목 → 'Resolution {{no}}' + {{operative_text}} + 근거/프로젝트/에디터/기한 {{#details}} 글머리표 + {{support}}(원래 WG 권고 번호)"
       ],
-      "description": "PROPOSED (not official) form for SC-level DRAFT resolutions: number, title, operative text, details (projects/editors/due) and support references. Output must say Draft and must not state adoption.",
-      "sha256": "102180f0cc6c8389565bad32989069d7b29492cf689bced1239ec661c1573241",
+      "description": "Draft SC 6 resolutions in the SC 6 plenary resolutions format (group heading, 'Resolution 6.7.n' numbering, title, operative text, details, pattern tables) with support references to the WG recommendations. Output must say Draft and must not state adoption.",
+      "sha256": "90422feeefb907d643870f71afd10ee6125a0e53b8b09ca29c30811191ba5f79",
       "placeholders": [
         "doc_number",
         "doc_title",
         "source",
         "status_note",
+        "group_heading",
         "resolutions",
         "details",
         "table2",

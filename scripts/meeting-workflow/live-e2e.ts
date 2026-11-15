@@ -77,8 +77,8 @@ const TASKS: Array<{ task: string; inputs: Array<"mm" | "contrib">; instruction:
   {
     task: "draft_resolutions",
     inputs: [],
-    instruction: `${COMMON} Prepare DRAFT SC 6 resolutions proposed by WG 7 for the next SC 6 plenary, based on the saved draft recommendations. Label them draft, number them D1, D2, ...`,
-    expect: ["Draft Resolution", "D1"],
+    instruction: `${COMMON} Prepare DRAFT SC 6 resolutions proposed by WG 7 for the next SC 6 plenary, based on the saved draft recommendations. Label them draft and number them as in the SC 6 plenary (6.7.1, 6.7.2, ...).`,
+    expect: ["WG 7 Resolutions", "Resolution 6.7.1"],
   },
 ]
 

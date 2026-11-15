@@ -81,15 +81,19 @@ describe("agenda templates rendered with the filldoc CLI", { timeout: 30_000 }, 
 
   it("Resolutions: tables follow the SC 6 patterns with data-driven column headers", async () => {
     const bytes = await render(STAGE_TEMPLATES.draft_resolutions.id, (data) => {
-      Object.assign(data, { details: [], table2: [], table3: [], table4: [], rows: [] })
+      Object.assign(data, { group_heading: "WG 7 Resolutions", details: [], table2: [], table3: [], table4: [], rows: [] })
       data.resolutions = [
-        { no: "D1", title: "Extension of the lifetime of the ongoing PWIs", operative_text: "SC 6 gives authorization for the extension ...", support: "WG7.5", details: [], table2: [], table4: [],
+        { no: "6.7.1", title: "Extension of the lifetime of the ongoing PWIs", operative_text: "SC 6 gives authorization for the extension ...", support: "WG7.5", details: [], table2: [], table4: [],
           table3: [{ caption: "", h1: "Designation", h2: "Title", h3: "Project editors", rows: [{ c1: "PWI 25516 (BEFN)", c2: "Blockchain-enabled Future Network", c3: "Xiaodan TANG" }] }] },
-        { no: "D2", title: "Appreciation", operative_text: "SC 6 expresses its sincere appreciation ...", support: "", details: [], table2: [], table3: [], table4: [] },
+        { no: "6.A.1", title: "Appreciation", operative_text: "SC 6 expresses its sincere appreciation ...", support: "", details: [], table2: [], table3: [], table4: [] },
       ]
     })
     const rows = rowsOf(bytes)
     expect(rows).toEqual(["Designation Title Project editors", "PWI 25516 (BEFN) Blockchain-enabled Future Network Xiaodan TANG"])
+    const text = docxText(bytes)
+    expect(text).toContain("WG 7 Resolutions")
+    expect(text).toContain("Resolution 6.7.1\tExtension of the lifetime of the ongoing PWIs")
+    expect(text).toContain("Resolution 6.A.1\tAppreciation")
     expect(new PizZip(bytes).file("word/document.xml")!.asText()).not.toMatch(/\{\{|table[234]|\bh[1-4]\b/)
   })
 
