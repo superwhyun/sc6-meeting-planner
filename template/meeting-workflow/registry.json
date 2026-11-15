@@ -165,14 +165,14 @@
         "sha256": "d723438debd2e306c7866292add9a692eb0dd1c13ee08358abd3cb04eea5f489"
       },
       "transforms": [
-        "Optional omnibus table per entry: {{#items_table}}{{caption}} + table rows {{#rows}} ref | item_title | wg | target | justification {{/rows}}{{/items_table}} (empty array = no table).",
+        "Optional tables per entry following the SC 6 resolution patterns (template/meeting-workflow/reference/sc6-resolution-patterns.md): {{#table2}}/{{#table3}}/{{#table4}} each with caption, header cells h1..hN and {{#rows}} c1..cN {{/rows}}; empty arrays = no table.",
         "Title:/Source: 뒤 탭 문자 추가(내어쓰기 정렬 복원)",
         "별도 {{closing_action}} 이탤릭 문단 제거(후속 조치·초청·안내 문장은 {{description}}에 포함)",
         "{{#recommendations}} 반복 끝 빈 문단 추가(권고 간 줄바꿈 구분)",
         "Seongnam WG7 Draft Recommendations 실문서 형식에 맞춰 placeholder 안내문 및 docProps 정리"
       ],
       "description": "WG Draft Recommendations: numbered recommendations (WG7.1...) with title, description, optional bullet sub-items, and clean spacing between recommendations.",
-      "sha256": "c6f8493d5afd3327c21a7e4d425c806146ab6d2e03972c1026b71abec62d51c3",
+      "sha256": "41d677c1962d780fd18c5ab0feb756379a7184d995f74554333c4fd2f3bac6a4",
       "placeholders": [
         "doc_number",
         "doc_title",
@@ -180,7 +180,9 @@
         "intro",
         "recommendations",
         "items",
-        "items_table",
+        "table2",
+        "table3",
+        "table4",
         "rows"
       ]
     },
@@ -194,13 +196,13 @@
         "sha256": "a56d8422b50136891445215dfc722f63288a365d4cf8c842e74b039285b5c582"
       },
       "transforms": [
-        "Optional omnibus table per entry: {{#items_table}}{{caption}} + table rows {{#rows}} ref | item_title | wg | target | justification {{/rows}}{{/items_table}} (empty array = no table).",
+        "Optional tables per entry following the SC 6 resolution patterns (template/meeting-workflow/reference/sc6-resolution-patterns.md): {{#table2}}/{{#table3}}/{{#table4}} each with caption, header cells h1..hN and {{#rows}} c1..cN {{/rows}}; empty arrays = no table.",
         "PROPOSED 양식: 저장소/계획 범위에서 실제 SC 결의 샘플을 찾지 못해 Recommendations 서식 기반으로 새로 구성 — 사용자 검토 필요, 공식 양식 아님",
         "제목/출처 → Draft resolutions 용 placeholder, intro → {{status_note}}",
         "항목 → 'Draft Resolution {{no}}' + {{operative_text}} + 근거/프로젝트/에디터/기한 {{#details}} 글머리표"
       ],
       "description": "PROPOSED (not official) form for SC-level DRAFT resolutions: number, title, operative text, details (projects/editors/due) and support references. Output must say Draft and must not state adoption.",
-      "sha256": "f1c457ab552e2912aaeaead3b1657198e4e77ce6e3786b3fbecfb918d5b3a74a",
+      "sha256": "102180f0cc6c8389565bad32989069d7b29492cf689bced1239ec661c1573241",
       "placeholders": [
         "doc_number",
         "doc_title",
@@ -208,7 +210,9 @@
         "status_note",
         "resolutions",
         "details",
-        "items_table",
+        "table2",
+        "table3",
+        "table4",
         "rows"
       ]
     },

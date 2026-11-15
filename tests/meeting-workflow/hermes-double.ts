@@ -16,6 +16,7 @@ export function parseRunInput(input: string) {
     outputDir: field("output folder"),
     inputs: list("attached files"),
     previous: list("previous documents"),
+    references: list("reference documents (format rules for wording and tables, not meeting content)"),
     meeting: JSON.parse(input.split("meeting information (JSON):\n")[1].split("\n\n")[0]),
   }
 }

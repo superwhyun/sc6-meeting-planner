@@ -49,7 +49,7 @@ function DropZone({ label, disabled, onFile }: { label: string; disabled: boolea
 }
 
 /** Input Contribution 탭: Work Item별 제출 현황과 Work Item 외 문서 등록. */
-export function InputContributions({ meetingId, meeting, onMeetingChange }: { meetingId: string; meeting?: Meeting; onMeetingChange?: (meeting: Meeting) => void }) {
+export function InputContributions({ meetingId, meeting, onMeetingChange, hasWorkItems = true }: { meetingId: string; meeting?: Meeting; onMeetingChange?: (meeting: Meeting) => void; hasWorkItems?: boolean }) {
   const [items, setItems] = useState<WorkItem[] | null>(null)
   const [contributions, setContributions] = useState<Contribution[]>([])
   const [busy, setBusy] = useState(false)
@@ -61,14 +61,14 @@ export function InputContributions({ meetingId, meeting, onMeetingChange }: { me
 
   const load = useCallback(async () => {
     const [wi, c] = await Promise.all([
-      api<{ overview: MeetingWorkItemsOverview }>(`/api/meetings/${meetingId}/work-items`),
+      hasWorkItems ? api<{ overview: MeetingWorkItemsOverview }>(`/api/meetings/${meetingId}/work-items`) : Promise.resolve({ ok: true as const, status: 200, body: { overview: { items: [] } as unknown as MeetingWorkItemsOverview } }),
       api<{ contributions: Contribution[] }>(`/api/meetings/${meetingId}/contributions`),
     ])
     if (wi.ok) setItems(wi.body.overview.items.filter((i) => i.category !== "excluded"))
     else setItems([])
     if (c.ok) setContributions(c.body.contributions)
     else setMessage(c.error)
-  }, [meetingId])
+  }, [meetingId, hasWorkItems])
   useEffect(() => {
     const t = setTimeout(() => void load(), 0)
     return () => clearTimeout(t)
@@ -83,6 +83,18 @@ export function InputContributions({ meetingId, meeting, onMeetingChange }: { me
     setStartNo(null)
     onMeetingChange?.(res.body.meeting)
     await load()
+  }
+  async function setLocked(locked: boolean) {
+    if (!locked && !confirm("번호 고정을 풀까요?\n번호가 다시 화면 순서대로 매겨져 이미 알린 번호가 바뀔 수 있습니다.")) return
+    setBusy(true)
+    try {
+      const res = await api<{ meeting: Meeting }>(`/api/meetings/${meetingId}/contributions/lock`, { json: { locked } })
+      if (!res.ok) { setErrorAt({ key: "start", text: res.error }); return }
+      setErrorAt(null)
+      onMeetingChange?.(res.body.meeting)
+      setMessage(locked ? "번호를 고정했습니다. 이후 등록하는 기고서는 마지막 번호 다음 번호를 받습니다." : "번호 고정을 풀었습니다.")
+      await load()
+    } finally { setBusy(false) }
   }
   async function upload(file: File, meta: Record<string, string>, key: string) {
     const problem = checkFile(file)
@@ -118,6 +130,8 @@ export function InputContributions({ meetingId, meeting, onMeetingChange }: { me
   const others = contributions.filter((c) => !c.workItemId)
   const submitted = (items ?? []).filter((i) => byItem(i.id).length > 0).length
   const numbered = contributions.filter((c) => c.number)
+  const nums = numbered.map((c) => Number(c.number!.slice(1)))
+  const locked = !!meeting?.contributionNumbersLocked
   const errorFor = (key: string) => errorAt?.key === key ? <p role="alert" className="text-sm text-red-600">{errorAt.text}</p> : null
   const numberBadge = (c: Contribution) => <span className="w-16 shrink-0 text-lg font-bold tabular-nums text-blue-700 dark:text-blue-300">{c.number ?? "—"}</span>
   const fileLink = (c: Contribution) => <a href={`/api/meetings/${meetingId}/inputs/${c.inputId}/download`} className="min-w-0 break-all underline">{c.fileName}</a>
@@ -128,10 +142,15 @@ export function InputContributions({ meetingId, meeting, onMeetingChange }: { me
       <section className="flex flex-wrap items-end gap-3 rounded-lg border bg-muted/20 p-4" aria-label="기고서 번호">
         <div className="space-y-1">
           <Label htmlFor="contribution-start-no">시작 기고서 번호</Label>
-          <Input id="contribution-start-no" className="w-36" placeholder="N590" value={startValue} disabled={busy || !meeting} onChange={(e) => setStartNo(e.target.value)} onBlur={() => void saveStartNo()} onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur() }} />
+          <Input id="contribution-start-no" className="w-36" placeholder="N590" value={startValue} disabled={busy || !meeting || locked} onChange={(e) => setStartNo(e.target.value)} onBlur={() => void saveStartNo()} onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur() }} />
         </div>
+        <label className="flex h-9 items-center gap-2 text-sm">
+          <input type="checkbox" checked={locked} disabled={busy || !meeting || (!locked && !startValue)} onChange={(e) => void setLocked(e.target.checked)} />
+          번호 고정
+        </label>
         <p className="min-w-0 flex-1 text-sm text-muted-foreground">
-          {numbered.length ? `${numbered[0].number} ~ ${numbered[numbered.length - 1].number} (${numbered.length}건)` : contributions.length ? "시작 번호를 입력하면 올린 순서대로 번호가 붙습니다." : "올린 순서대로 시작 번호부터 1씩 증가하는 번호가 붙습니다."}
+          {numbered.length ? `N${Math.min(...nums)} ~ N${Math.max(...nums)} (${numbered.length}건)` : ""}
+          {locked ? " · 고정됨: 이후 등록분은 마지막 번호 다음 번호를 받습니다." : contributions.length && !numbered.length ? "시작 번호를 입력하면 화면 순서대로 번호가 붙습니다." : !contributions.length ? "화면 순서(Work Item 순서, 그다음 그 밖의 문서)대로 시작 번호부터 1씩 증가하는 번호가 붙습니다." : " · 화면 순서대로 번호가 붙습니다(추가·삭제 시 다시 매김)."}
         </p>
         {numbered.length && numbered.length === contributions.length
           ? <Button asChild variant="outline"><a href={`/api/meetings/${meetingId}/contributions/download`} download><Download className="mr-1 h-4 w-4" aria-hidden="true" />전체 다운로드 (ZIP)</a></Button>
@@ -140,7 +159,7 @@ export function InputContributions({ meetingId, meeting, onMeetingChange }: { me
       </section>
       {message ? <p role="status" className="text-sm">{message}</p> : null}
 
-      <section className="space-y-3 rounded-lg border p-4" aria-label="Work Item 기고서">
+      {hasWorkItems ? <section className="space-y-3 rounded-lg border p-4" aria-label="Work Item 기고서">
         <div className="flex flex-wrap items-baseline justify-between gap-2">
           <h2 className="font-semibold">Work Item 기고서</h2>
           {items?.length ? <span className="text-sm text-muted-foreground">제출 {submitted} / {items.length}</span> : null}
@@ -164,10 +183,12 @@ export function InputContributions({ meetingId, meeting, onMeetingChange }: { me
             )
           })}
         </ul>
-      </section>
+      </section> : null}
 
       <section className="space-y-3 rounded-lg border border-dashed p-4" aria-label="그 밖의 문서">
-        <h2 className="font-semibold">그 밖의 문서 <span className="text-sm font-normal text-muted-foreground">(Work Item 외: 리에종, 신규 제안, 일반 안건 등)</span></h2>
+        {hasWorkItems
+          ? <h2 className="font-semibold">그 밖의 문서 <span className="text-sm font-normal text-muted-foreground">(Work Item 외: 리에종, 신규 제안, 일반 안건 등)</span></h2>
+          : <h2 className="font-semibold">기고서</h2>}
         {others.length ? (
           <ul className="space-y-2">{others.map((c) => (
             <li key={c.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-md border p-3 text-sm">

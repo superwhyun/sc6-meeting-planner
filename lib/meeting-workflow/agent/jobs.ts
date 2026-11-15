@@ -259,7 +259,7 @@ export function createJob(meetingId: string, body: CreateJobInput, opts: { timeo
   const inputIds = Array.isArray(body.inputIds) ? body.inputIds.map(String) : []
   if (inputIds.length > 20) throw new WorkflowError(400, "입력 파일은 20개까지 선택할 수 있습니다")
   const inputs = [...new Set(inputIds)].map((id) => getInput(meetingId, id))
-  if (task === "final_agenda") {
+  if (task === "final_agenda" && meetingGroupType(meeting) === "WG") {
     // Final Agenda: [0] = WG 문서 목록 CSV, [1] = SC 문서 목록 CSV (순서 고정, 둘 다 필수)
     if (inputs.length !== 2) throw new WorkflowError(400, "Final Agenda는 WG 문서 목록 CSV와 SC 문서 목록 CSV를 모두 올려야 합니다")
     if (inputs.some((i) => i.ext !== "csv")) throw new WorkflowError(400, "Final Agenda 문서 목록은 CSV 파일만 사용할 수 있습니다")
@@ -441,13 +441,16 @@ function finish(jobId: string, status: JobStatus, fields: { error?: string | nul
 
 /** Hermes에 보낼 요청: 파일·템플릿·결과 폴더의 위치와 회의 정보만 전달한다. */
 function runRequest(job: AgentJob): RunRequest {
-  const meeting = job.meetingSnapshot ?? getMeeting(job.meetingId)
+  const latestMeeting = getMeeting(job.meetingId)
+  const meeting = job.meetingSnapshot
+    ? { ...latestMeeting, model: job.meetingSnapshot.model, modelProvider: job.meetingSnapshot.modelProvider }
+    : latestMeeting
   const { id: _id, version: _v, createdAt: _c, updatedAt: _u, ...meetingFields } = meeting
   const noAttach = job.task === "draft_agenda"
   const inputs = noAttach ? [] : job.inputIds.map((iid) => {
     const r = getDb().prepare("SELECT original_name, stored_rel_path FROM meeting_inputs WHERE id = ? AND meeting_id = ?").get(iid, job.meetingId) as Row
     return { name: String(r.original_name), path: resolveStored(String(r.stored_rel_path)) }
-  }).map((f, idx) => job.task === "final_agenda" ? { ...f, name: `${FINAL_AGENDA_LIST_LABELS[idx] ?? "attachment"} — ${f.name}` } : f)
+  }).map((f, idx) => job.task === "final_agenda" && meetingGroupType(meeting) === "WG" ? { ...f, name: `${FINAL_AGENDA_LIST_LABELS[idx] ?? "attachment"} — ${f.name}` } : f)
   const previous: Array<{ name: string; path: string }> = []
   const artifactIds = noAttach ? [] : [...job.artifactIds, ...(job.parentJobId ? getJobById(job.parentJobId).artifacts.map((a) => a.id) : [])]
   for (const id of [...new Set(artifactIds)]) {
@@ -467,6 +470,7 @@ function runRequest(job: AgentJob): RunRequest {
     ...(workItems ? { workItems } : {}),
     inputs,
     previous,
+    ...(job.task === "draft_recommendations" || job.task === "draft_resolutions" ? { references: [{ name: "SC 6 resolution patterns", path: path.join(process.cwd(), "template", "meeting-workflow", "reference", "sc6-resolution-patterns.md") }] } : {}),
     template: { name: template.fileName, path: template.absPath },
     outputDir: outputDir(job.id),
     ...(parent ? { previousRequest: { instruction: parent.instruction, reply: parent.result?.summary_ko ?? "" } } : {}),

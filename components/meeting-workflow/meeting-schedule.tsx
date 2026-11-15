@@ -1,14 +1,16 @@
 "use client"
 
-import { useState } from "react"
+import { useCallback, useEffect, useState } from "react"
 import type React from "react"
 
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
-import { scheduleAgendaItems } from "@/lib/meeting-workflow/agenda-items"
-import { SESSION_DEFAULTS, SESSION_LABELS, meetingInputSchema, type Meeting, type MeetingInput, type TimetableSlot } from "@/lib/meeting-workflow/schemas"
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
+import type { Contribution } from "@/lib/meeting-workflow/contributions"
+import { SESSION_DEFAULTS, SESSION_LABELS, meetingGroupType, meetingInputSchema, type AgendaItem, type Meeting, type MeetingInput, type TimetableSlot } from "@/lib/meeting-workflow/schemas"
 import { meetingDays, timetableGrid } from "@/lib/meeting-workflow/timetable"
+import type { MeetingWorkItemsOverview } from "@/lib/meeting-workflow/work-items"
 import { cn } from "@/lib/utils"
 import { GripVertical } from "lucide-react"
 import { api } from "./api"
@@ -19,20 +21,21 @@ type DragPayload = { itemId: string; fromKey?: string }
 const weekday = (day: string) => new Intl.DateTimeFormat("ko-KR", { weekday: "short", timeZone: "UTC" }).format(new Date(`${day}T00:00:00Z`))
 const itemLabel = (number: string, title: string) => [number, title].filter(Boolean).join(" ")
 
-/** HTTP(비보안 컨텍스트)에서는 crypto.randomUUID()가 없어 getRandomValues 기반 UUID v4로 대체한다. */
-function nextUuid(): string {
-  if (typeof globalThis.crypto?.randomUUID === "function") return globalThis.crypto.randomUUID()
-  const bytes = new Uint8Array(16)
-  globalThis.crypto.getRandomValues(bytes)
-  bytes[6] = (bytes[6] & 0x0f) | 0x40
-  bytes[8] = (bytes[8] & 0x3f) | 0x80
-  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("")
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
-}
-
 export function MeetingScheduleEditor({ meeting, onSubmit, onDirtyChange }: { meeting: Meeting; onSubmit: (value: ScheduleInput) => Promise<{ ok: boolean; error?: string }>; onDirtyChange: (dirty: boolean) => void }) {
-  const initial = (): ScheduleInput => ({ agendaItems: meeting.agendaItems, timetable: timetableGrid(meeting), zoomUrl: meeting.zoomUrl, zoomInfo: meeting.zoomInfo })
-  const [value, setValue] = useState<ScheduleInput>(initial)
+  const initial = useCallback(
+    (agendaItems: AgendaItem[] = []): ScheduleInput => {
+      const validIds = new Set(agendaItems.map((a) => a.id))
+      const grid = timetableGrid(meeting).map((slot) => ({
+        ...slot,
+        agendaItemIds: slot.agendaItemIds.filter((id) => validIds.has(id)),
+      }))
+      return { agendaItems, timetable: grid, zoomUrl: meeting.zoomUrl, zoomInfo: meeting.zoomInfo }
+    },
+    [meeting],
+  )
+  const [contribItems, setContribItems] = useState<AgendaItem[]>([])
+  const [value, setValue] = useState<ScheduleInput>(() => initial([]))
+  const [loadingContribs, setLoadingContribs] = useState(true)
   const [error, setError] = useState("")
   const [message, setMessage] = useState("")
   const [busy, setBusy] = useState(false)
@@ -45,13 +48,48 @@ export function MeetingScheduleEditor({ meeting, onSubmit, onDirtyChange }: { me
   const meetingDates = meetingDays(meeting)
   const days = [...new Set(value.timetable.map((s) => s.date))].sort()
 
+  useEffect(() => {
+    let active = true
+    const isWg = meetingGroupType(meeting) === "WG"
+    Promise.all([
+      api<{ contributions: Contribution[]; inputs?: Contribution[] }>(`/api/meetings/${meeting.id}/contributions`),
+      isWg
+        ? api<{ overview: MeetingWorkItemsOverview }>(`/api/meetings/${meeting.id}/work-items`)
+        : Promise.resolve({ ok: true as const, status: 200, body: { overview: { items: [] } as unknown as MeetingWorkItemsOverview } }),
+    ]).then(([cRes, wiRes]) => {
+      if (!active) return
+      setLoadingContribs(false)
+      if (!cRes.ok) {
+        setError(cRes.error)
+        return
+      }
+      const wiMap = new Map(
+        (wiRes.ok ? wiRes.body.overview.items : []).map((w) => [w.id, w]),
+      )
+      const list = cRes.body.inputs ?? cRes.body.contributions ?? []
+      const mapped: AgendaItem[] = list.slice(0, 200).map((c) => {
+        const wi = c.workItemId ? wiMap.get(c.workItemId) : undefined
+        const baseTitle = c.title || c.fileName
+        return {
+          id: c.id,
+          number: (c.number ?? "").slice(0, 80),
+          title: (wi ? `[${wi.shortId}] ${baseTitle}` : baseTitle).slice(0, 500),
+        }
+      })
+      setContribItems(mapped)
+      setValue(initial(mapped))
+    })
+    return () => {
+      active = false
+    }
+  }, [meeting, initial])
+
   const assignedCountById = new Map<string, number>()
   for (const slot of value.timetable) {
     if (!slot.enabled) continue
     for (const id of slot.agendaItemIds) assignedCountById.set(id, (assignedCountById.get(id) ?? 0) + 1)
   }
-  // 프로젝트 기고서는 그 프로젝트 시간에 다루므로 시간표 목록에서 뺀다(리에종·신규 제안 같은 기고서는 남김).
-  const scheduleItems = scheduleAgendaItems(value.agendaItems)
+  const scheduleItems = value.agendaItems
   const unassignedCount = scheduleItems.filter((item) => (assignedCountById.get(item.id) ?? 0) === 0).length
   const visiblePaletteItems = showUnassignedOnly
     ? scheduleItems.filter((item) => (assignedCountById.get(item.id) ?? 0) === 0)
@@ -86,7 +124,7 @@ export function MeetingScheduleEditor({ meeting, onSubmit, onDirtyChange }: { me
     setDragging({ itemId, fromKey })
   }
 
-  function reset() { setSelected(null); setEditingSlot(null); setValue(initial()); setDirty(false); onDirtyChange(false); setError(""); setMessage("") }
+  function reset() { setSelected(null); setEditingSlot(null); setValue(initial(contribItems)); setDirty(false); onDirtyChange(false); setError(""); setMessage("") }
   async function save(e: React.FormEvent) {
     e.preventDefault()
     const parsed = meetingInputSchema.safeParse({ ...meeting, ...value })
@@ -156,22 +194,27 @@ export function MeetingScheduleEditor({ meeting, onSubmit, onDirtyChange }: { me
                     <span className={cn("mb-2 block text-xs tabular-nums", slot.enabled ? "text-blue-700 dark:text-blue-300" : "text-muted-foreground")}>{slot.start}–{slot.end}</span>
                     {slot.enabled ? <>
                       {slot.group ? <span className="mb-1 block truncate text-xs font-semibold" title={slot.group}>{slot.group}</span> : null}
-                      {items.length ? items.slice(0, 3).map((item) => (
-                        <span
-                          key={item.id}
-                          draggable={!busy}
-                          onDragStart={(e) => {
-                            e.stopPropagation()
-                            startAgendaDrag(e, item.id, key)
-                          }}
-                          onDragEnd={() => { setDragging(null); setDragOverKey(null) }}
-                          className="mb-1 block cursor-grab truncate rounded bg-background/80 px-1.5 py-0.5 text-xs font-medium active:cursor-grabbing"
-                          title={itemLabel(item.number, item.title)}
-                        >
-                          {itemLabel(item.number, item.title)}
-                        </span>
+                      {items.length ? items.map((item) => (
+                        <Tooltip key={item.id}>
+                          <TooltipTrigger asChild>
+                            <span
+                              draggable={!busy}
+                              onDragStart={(e) => {
+                                e.stopPropagation()
+                                startAgendaDrag(e, item.id, key)
+                              }}
+                              onDragEnd={() => { setDragging(null); setDragOverKey(null) }}
+                              className="mb-1 block cursor-grab truncate rounded bg-background/80 px-1.5 py-0.5 text-xs font-medium active:cursor-grabbing"
+                              title={itemLabel(item.number, item.title)}
+                            >
+                              {itemLabel(item.number, item.title)}
+                            </span>
+                          </TooltipTrigger>
+                          <TooltipContent className="max-w-xs break-words">
+                            {itemLabel(item.number, item.title)}
+                          </TooltipContent>
+                        </Tooltip>
                       )) : <span className="block text-xs text-muted-foreground">배정된 안건 없음</span>}
-                      {items.length > 3 ? <span className="block text-xs text-muted-foreground">외 {items.length - 3}개 안건</span> : null}
                       {slot.notes ? <span className="mt-1 block line-clamp-2 whitespace-pre-wrap break-words text-xs text-muted-foreground">{slot.notes}</span> : null}
                     </> : <span className="block text-xs text-muted-foreground">미사용</span>}
                   </button>
@@ -200,47 +243,56 @@ export function MeetingScheduleEditor({ meeting, onSubmit, onDirtyChange }: { me
           <div className="grid max-h-60 gap-2 overflow-y-auto pr-1 sm:grid-cols-2 lg:grid-cols-3">
             {visiblePaletteItems.map((item) => {
               const count = assignedCountById.get(item.id) ?? 0
+              const fullText = itemLabel(item.number, item.title) || "제목 없는 안건"
               return (
-                <div
-                  key={item.id}
-                  draggable={!busy}
-                  data-testid={`agenda-chip-${item.id}`}
-                  onDragStart={(e) => startAgendaDrag(e, item.id)}
-                  onDragEnd={() => { setDragging(null); setDragOverKey(null) }}
-                  title={itemLabel(item.number, item.title)}
-                  className={cn(
-                    "flex cursor-grab items-center gap-2 rounded-md border px-2.5 py-2 text-xs transition-colors active:cursor-grabbing",
-                    count > 0 ? "bg-muted/40" : "bg-background hover:bg-muted/30",
-                  )}
-                >
-                  <GripVertical className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-                  {item.number ? <span className="shrink-0 rounded bg-slate-100 px-1.5 py-0.5 font-semibold dark:bg-slate-800">{item.number}</span> : null}
-                  <span className="min-w-0 flex-1 truncate font-medium">{item.title || "제목 없는 안건"}</span>
-                  <span className={cn("shrink-0 rounded px-1.5 py-0.5 text-[11px]", count > 0 ? "bg-green-100 text-green-800 dark:bg-green-950 dark:text-green-300" : "bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300")}>
-                    {count > 0 ? `${count}세션` : "미배정"}
-                  </span>
-                </div>
+                <Tooltip key={item.id}>
+                  <TooltipTrigger asChild>
+                    <div
+                      draggable={!busy}
+                      data-testid={`agenda-chip-${item.id}`}
+                      onDragStart={(e) => startAgendaDrag(e, item.id)}
+                      onDragEnd={() => { setDragging(null); setDragOverKey(null) }}
+                      title={fullText}
+                      className={cn(
+                        "flex cursor-grab items-center gap-2 rounded-md border px-2.5 py-2 text-xs transition-colors active:cursor-grabbing",
+                        count > 0 ? "bg-muted/40" : "bg-background hover:bg-muted/30",
+                      )}
+                    >
+                      <GripVertical className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                      {item.number ? <span className="shrink-0 rounded bg-slate-100 px-1.5 py-0.5 font-semibold dark:bg-slate-800">{item.number}</span> : null}
+                      <span className="min-w-0 flex-1 truncate font-medium">{item.title || "제목 없는 안건"}</span>
+                      <span className={cn("shrink-0 rounded px-1.5 py-0.5 text-[11px]", count > 0 ? "bg-green-100 text-green-800 dark:bg-green-950 dark:text-green-300" : "bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300")}>
+                        {count > 0 ? `${count}세션` : "미배정"}
+                      </span>
+                    </div>
+                  </TooltipTrigger>
+                  <TooltipContent className="max-w-xs break-words">
+                    {fullText}
+                  </TooltipContent>
+                </Tooltip>
               )
             })}
           </div>
         ) : (
           <p className="text-xs text-muted-foreground">
-            {scheduleItems.length ? "미배정 안건이 없습니다." : "등록된 안건이 없습니다. Work Items 탭의 '시간표 안건에 반영'을 누르거나 아래 'Zoom·안건 목록 관리'에서 안건을 추가하세요."}
+            {loadingContribs
+              ? "Input Contribution 문서 목록을 불러오는 중…"
+              : scheduleItems.length
+                ? "미배정 안건이 없습니다."
+                : "등록된 기고서가 없습니다. Input Contribution 탭에서 문서를 등록하면 여기에 표시됩니다."}
           </p>
         )}
       </section>
-      <details className="rounded-lg border p-3"><summary className="cursor-pointer text-sm font-medium">Zoom·안건 목록 관리</summary><div className="mt-4 min-w-0 space-y-4">
-        <div className="grid gap-3 sm:grid-cols-2"><div className="space-y-1"><Label htmlFor="schedule-zoom">Zoom·온라인 회의 링크</Label><Input id="schedule-zoom" type="url" value={value.zoomUrl} onChange={(e) => edit({ ...value, zoomUrl: e.target.value })} placeholder="https://…" /></div><div className="space-y-1"><Label htmlFor="schedule-zoom-info">회의 ID·암호·접속 안내</Label><Input id="schedule-zoom-info" value={value.zoomInfo} onChange={(e) => edit({ ...value, zoomInfo: e.target.value })} /></div></div>
-      <fieldset className="min-w-0 space-y-2 rounded border p-3"><legend className="px-1 text-sm font-medium">안건 목록</legend>
-        <p className="text-sm text-muted-foreground">시간표에 배정할 안건 번호와 제목을 입력하세요. 일반 안건도 추가할 수 있습니다.</p>
-        {scheduleItems.map((item, i) => <div key={item.id} className="grid gap-2 sm:grid-cols-[100px_1fr_auto]">
-          <Input aria-label={`안건 번호 ${i + 1}`} value={item.number} placeholder="8.1.1" onChange={(e) => edit({ ...value, agendaItems: value.agendaItems.map((a) => a.id === item.id ? { ...a, number: e.target.value } : a) })} />
-          <Input aria-label={`안건 제목 ${i + 1}`} value={item.title} placeholder="안건 제목" onChange={(e) => edit({ ...value, agendaItems: value.agendaItems.map((a) => a.id === item.id ? { ...a, title: e.target.value } : a) })} />
-          <Button type="button" variant="ghost" aria-label={`안건 ${i + 1} 삭제`} onClick={() => edit({ ...value, agendaItems: value.agendaItems.filter((a) => a.id !== item.id), timetable: value.timetable.map((s) => ({ ...s, agendaItemIds: s.agendaItemIds.filter((id) => id !== item.id) })) })}>삭제</Button>
-        </div>)}
-        <Button type="button" variant="outline" onClick={() => edit({ ...value, agendaItems: [...value.agendaItems, { id: nextUuid(), number: "", title: "" }] })}>안건 추가</Button>
-      </fieldset>
-      </div></details>
+      <div className="grid gap-3 rounded-lg border p-3 sm:grid-cols-2">
+        <div className="space-y-1">
+          <Label htmlFor="schedule-zoom">Zoom·온라인 회의 링크</Label>
+          <Input id="schedule-zoom" type="url" value={value.zoomUrl} onChange={(e) => edit({ ...value, zoomUrl: e.target.value })} placeholder="https://…" />
+        </div>
+        <div className="space-y-1">
+          <Label htmlFor="schedule-zoom-info">회의 ID·암호·접속 안내</Label>
+          <Input id="schedule-zoom-info" value={value.zoomInfo} onChange={(e) => edit({ ...value, zoomInfo: e.target.value })} />
+        </div>
+      </div>
     </fieldset>
     {editingSlot ? <MeetingSessionDialog key={`${editingSlot.date}/${editingSlot.session}`} slot={editingSlot} agendaItems={value.agendaItems.filter((item) => scheduleItems.includes(item) || editingSlot.agendaItemIds.includes(item.id))} onClose={() => setEditingSlot(null)} onApply={(slot) => { updateSlot(slot.date, slot.session, slot); setEditingSlot(null) }} /> : null}
     {error ? <p role="alert" className="text-sm text-red-600">{error}</p> : null}

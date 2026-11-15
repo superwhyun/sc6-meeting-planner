@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto"
 import { mergeAgendaItems } from "./agenda-items.ts"
 import { getDb } from "./db.ts"
 import { extractCsvAgendaItems } from "./docx-links.ts"
-import { DEFAULT_MEETING_END_TIME, DEFAULT_MEETING_START_TIME, meetingInputSchema, zodIssues, type Issue, type Meeting } from "./schemas.ts"
+import { DEFAULT_MEETING_END_TIME, DEFAULT_MEETING_START_TIME, MEETING_DECISION_FIELDS, meetingInputSchema, type MeetingDecisionKey, zodIssues, type Issue, type Meeting } from "./schemas.ts"
 
 export class WorkflowError extends Error {
   constructor(
@@ -98,6 +98,21 @@ export function updateAgendaNote(meetingId: string, itemId: string, patch: { dis
     })
     try {
       return updateMeeting(meetingId, { agendaItems }, meeting.version)
+    } catch (error) {
+      if (!(error instanceof WorkflowError) || error.status !== 409 || attempt === 2) throw error
+    }
+  }
+  throw new WorkflowError(409, "저장하지 못했습니다. 다시 시도하세요.")
+}
+
+/** Meeting Minutes 탭 "기고서 외 결정" 한 칸 저장(다른 편집과 겹치면 최신 회의 정보로 다시 시도). */
+export function updateMeetingDecision(meetingId: string, key: unknown, value: unknown): Meeting {
+  if (!MEETING_DECISION_FIELDS.some((f) => f.key === key)) throw new WorkflowError(400, "알 수 없는 결정 항목입니다")
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const meeting = getMeeting(meetingId)
+    const meetingDecisions = { ...(meeting.meetingDecisions ?? {}), [key as MeetingDecisionKey]: String(value ?? "") }
+    try {
+      return updateMeeting(meetingId, { meetingDecisions }, meeting.version)
     } catch (error) {
       if (!(error instanceof WorkflowError) || error.status !== 409 || attempt === 2) throw error
     }

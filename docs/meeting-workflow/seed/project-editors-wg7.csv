@@ -1,0 +1,53 @@
+Designation,Name,Title
+16512-All,Shin-Gak KANG,Information technology — Telecommunications and information exchange between systems — Relayed multicast protocol
+16513,Hyun KAHNG,Information technology — Telecommunications and information exchange between systems — Group management protocol
+24792,"Hyun KAHNG, Maryam ROSHANANEI",Information technology — Telecommunications and information exchange between systems — Multicast session management protocol (MSMP)
+24793-1,"Maryam ROSHANANEI, Shin-Gak KANG, SeokJoo KOH",Information technology — Telecommunications and information exchange between systems — Mobile multicast communications (MMC) - Framework
+24793-2,"Seokjoo KOH, YoungJin KIM",Information technology — Telecommunications and information exchange between systems — Mobile Multicast Communications (MMC) - Protocol over native IP multicast network
+24793-3,SungHei KIM,Information technology — Telecommunications and information exchange between systems — Mobile Multicast Communications (MMC) - Protocol over overlay multicast networks.
+29180,"HeungYoul YOUM, Hao WANG",Information technology — Telecommunications and information exchange between systems — Security framework for sensor networks
+29181-1,"MeongKi SHIN, Jesus ALCOBER",Information technology — Telecommunications and information exchange between systems — Future Network: Problem Statement and Requirements – Part 1: Overall aspects
+29181-2,"Jianping XIE, Jiawen LAI, Hyun KAHNG, Kingston ZHANG",Information technology — Telecommunications and information exchange between systems — Future Network: Problem Statement and Requirements – Part 2: Naming and Addressing
+29181-3,"John GRANT, Hyun KAHNG",Information technology — Telecommunications and information exchange between systems — Future Network: Problem Statement and Requirements – Part 3: Switching and Routing
+29181-4,"SeokJoo KOH, Maryam ROSHANANEI",Information technology — Telecommunications and information exchange between systems — Future Network: Problem Statement and Requirements – Part 4: Mobility
+29181-5,"Yadong LIU, Hao WANG",Information technology — Telecommunications and information exchange between systems — Future Network: Problem Statement and Requirements – Part 5: Security
+29181-6,"Francesco IGLESIAS, SungHei KIM, Xavier MIGUELEZ",Information technology — Telecommunications and information exchange between systems — Future Network: Problem Statement and Requirements – Part 6: Media Transport
+29181-7,"Alberto GONZALEZ, JongHwa YI, Ramon MARTIN",Information technology — Telecommunications and information exchange between systems — Future Network: Problem Statement and Requirements – Part 7: Service Composition
+29181-8,"Zhaohua LONG, Jiayu ZHU, Yanan HU, Shin-Gak KANG",Information technology — Telecommunications and information exchange between systems — Future Network: Problem Statement and Requirements – Part 8: Quality of Service
+29181-9,"Seong-Soon JOO, Hyun KAHNG",Information technology — Telecommunications and information exchange between systems — Future Network: Problem Statement and Requirements – Part 9: Networking of Everything
+20002,"SungHei KIM, Wook HYUN",Information technology — Telecommunications and information exchange between systems — Managed peer to peer (P2P): Framework
+17811-1,"Kwangil LEE, EunSeo LEE",Information technology — Telecommunications and information exchange between systems — Device Control and Management – Part 1: Architecture
+17811-2,"EunSeo LEE, Seokjoo KOH, Jesus ALCOBER",Information technology — Telecommunications and information exchange between systems — Device Control and Management – Part 2: Specification of Device Control and Management Protocol
+17811-3,"Hyun KAHNG, EunSeo LEE, Maryam ROSHANANEI",Information technology — Telecommunications and information exchange between systems — Device Control and Management – Part 3: Specification of Reliable Message Delivery Protocol
+17821,Seong-Soon JOO,Information technology — Telecommunications and information exchange between systems — Specification of Low Power Wireless Mesh Network over Channel-hopped TDMA Links
+21558-1,John GRANT,Telecommunications and information exchange between systems — Future network architecture — Part 1: Switching and routing
+21558-2,"Zhaohua LONG, Chang SU, Pu CHEN, Yujiao LI, Li LI, Zhen ZHU",Telecommunications and information exchange between systems — Future network architecture — Part 2: Proxy model-based quality of service
+21558-3,"Seong-Soon JOO, Hyun KAHNG",Telecommunications and information exchange between systems — Future network architecture — Part 3: Networking of everything
+21559-1,John GRANT,Telecommunications and information exchange between systems — Future network protocols and mechanisms — Part 1: Switching and routing
+21559-2,"Zhaohua LONG, Chang SU, Pu CHEN, Yujiao LI, Li LI, Zhen ZHU",Telecommunications and information exchange between systems — Future network protocols and mechanisms — Part 2: Proxy model-based quality of service
+21559-3,"Seong-Soon JOO, Hyun KAHNG",Telecommunications and information exchange between systems — Future network protocols and mechanisms — Part 3: Networking of everything
+4396-1,"Miquel TARZAN, John DAY",Telecommunications and information exchange between systems - Recursive Inter-Network Architecture (RINA) - Part 1: Reference Model
+4396-2,"Miquel TARZAN, John DAY",Telecommunications and information exchange between systems - Recursive Inter-Network Architecture (RINA) - Part 2: Common Application Connection Establishment Protocol
+4396-3,"Miquel TARZAN, John DAY",Telecommunications and information exchange between systems - Recursive Inter-Network Architecture (RINA) - Part 3: Common Distributed Application Protocol
+4396-4,"Miquel TARZAN, John DAY",Telecommunications and information exchange between systems - Recursive Inter-Network Architecture (RINA) - Part 4: Complete Enrollment Procedures
+4396-5,"Miquel TARZAN, John DAY",Telecommunications and information exchange between systems - Recursive Inter-Network Architecture (RINA) - Part 5: Incremental Enrollment Procedures
+4396-6,"Miquel TARZAN, John DAY",Telecommunications and information exchange between systems - Recursive Inter-Network Architecture (RINA) - Part 6: RINA Data Transfer Service
+4396-7,"Miquel TARZAN, John DAY",Telecommunications and information exchange between systems - Recursive Inter-Network Architecture (RINA) - Part 7: Flow Allocator Protocol
+4396-8,"Miquel TARZAN, John DAY",Telecommunications and information exchange between systems - Recursive Inter-Network Architecture (RINA) - Part 8: RINA General Delimiting Procedures
+4396-9,"Miquel TARZAN, John DAY",Telecommunications and information exchange between systems - Recursive Inter-Network Architecture (RINA) - Part 9: Error and Flow Control Protocol
+5021-1,"Bo GAO, Lian JIAN, Miquel TARZAN",Telecommunications and information exchange between systems – Wireless LAN Access Control – Part 1: Networking architecture
+5021-2,"Bo GAO, Lian JIAN, Miquel TARZAN",Telecommunications and information exchange between systems – Wireless LAN Access Control – Part 2: Dispatching platform
+11913-2,"Yun-Jae WON, Hyun K. KAHNG, Li ZHENG",Telecommunications and information exchange between systems – wearable suit area network – Part 2: Application layer protocol
+PWI-25516 (BEFN),"Xiaodan TANG, Zhaohua LONG, Baixue YANG",Blockchain-enabled Future Network
+PWI-25517 (NST),"Ti GUAN, Chao YUAN, Pei LI, GuiXing LUO, BianLing ZHANG",Network Slicing Technology over WLAN
+PWI-25519 (IAM),"Jin TIAN, Jing LIU, Zhaohua LONG, Zhenghao LI, Shangjing LIN",Intelligent allocation mechanism for transmission resource adapted to user applications
+PWI-25520 (FN2.0),"Kingston ZHANG, Zhongsheng WANG, Zhaohua LONG, Wai Ning YIM",Overall aspects of Future Network 2.0
+PWI-APUAC,"Hyun-Gu HWANG, Shin-Gak KANG",Application protocol for intersection operation and guided landing control of UA based on ISO/IEC 4005-2
+PWI-AIEC,"Zhaohua LONG, Hyun K. KAHNG, Jin TIAN, Xiaodan TANG",AI enabled communications
+PWI-FGTC,"Chang SU, Hyun K. KAHNG",Fine-Grained Traffic Classification method for Automated Decision-Making
+PWI-FGOD,"Chang SU, Hyun K. KAHNG",Fine-grained Offloading Decision Method for Satellite Mobile Edge Computing
+25505-2,"Yongju PARK, Yoontae KIM, Jaewook YOO, Zhenhai HUANG",Information technology — Telecommunications and information exchange between systems s— Charging communication interface protocols for autonomous moving machines – Part 2: Communication protocol
+TR-ASCME,"Mengyang LAN, Jianying LIU, Ting WANG",Application of satellite communication in mountainous power system environments
+PWI-QMV2X,Bo FAN,QoS management for future V2X communications and applications
+PWI-FMPAA,"Weiguo WANG, Pei LI, Zhongnan FU, Shiyin ZHU, Yongchun CHENG",Technical framework for multi-protocol access aggregation
+PWI-UMFIM,"Junyi XIE, Chi ZHANG, Siliang SUO, Yang FANG, Pei LI",Unified management framework and information model for WLAN access controllers

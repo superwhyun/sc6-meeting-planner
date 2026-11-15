@@ -11,7 +11,7 @@ import { MeetingModelSelect } from "./meeting-model-select"
 import { emptyMeetingInput, meetingGroupType, meetingInputSchema, type MeetingInput } from "@/lib/meeting-workflow/schemas"
 
 type Props = { initial?: MeetingInput; submitLabel: string; onSubmit: (value: MeetingInput) => Promise<{ ok: boolean; error?: string }>; onCancel?: () => void; onDirtyChange?: (dirty: boolean) => void }
-type Field = { key: Exclude<keyof MeetingInput, "agendaItems" | "timetable" | "mode" | "groupType">; label: string; type?: string; placeholder?: string }
+type Field = { key: Exclude<keyof MeetingInput, "agendaItems" | "timetable" | "mode" | "groupType" | "contributionNumbersLocked" | "outputNumbersLocked" | "meetingDecisions">; label: string; type?: string; placeholder?: string }
 const SECTIONS: Array<{ title: string; fields: Field[] }> = [
   { title: "회의 정보", fields: [
     { key: "committee", label: "주관 조직·위원회", placeholder: "ISO/IEC JTC 1/SC 6" }, { key: "group", label: "그룹", placeholder: "WG 7, AG 6, AHG 4" }, { key: "meetingType", label: "회의 종류", placeholder: "정기회의, 중간회의 등" },
@@ -31,6 +31,7 @@ const SECTIONS: Array<{ title: string; fields: Field[] }> = [
     { key: "registrationDeadline", label: "참가 등록 마감", type: "date" },
     { key: "registrationUrl", label: "참가 등록 URL", type: "url", placeholder: "https://sd.iso.org/meetings/…" },
     { key: "contributionsDeadline", label: "기고서 제출 마감", type: "date" },
+    { key: "nextPlenaryDate", label: "차기 SC 총회 날짜", type: "date" },
   ] },
 ]
 

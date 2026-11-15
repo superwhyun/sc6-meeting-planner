@@ -2,11 +2,12 @@ import { beforeEach, describe, expect, it } from "vitest"
 
 import { GET as getWorkItems, POST as postWorkItems, PUT as putWorkItems } from "../../app/api/meetings/[meetingId]/work-items/route.ts"
 import { buildInput } from "../../lib/meeting-workflow/agent/prompt.ts"
-import { createMeeting, getMeeting } from "../../lib/meeting-workflow/service.ts"
+import { createMeeting, getMeeting, updateMeeting } from "../../lib/meeting-workflow/service.ts"
 import {
   buildHermesWorkItemsPayload,
   extractSpreadsheetId,
   parseSheetValuesToWorkItems,
+  getMeetingWorkItemsOverview,
   syncWorkItemsFromSheet,
 } from "../../lib/meeting-workflow/work-items.ts"
 import { ctx, freshDataDir, req, TEST_MEETING } from "./helpers.ts"
@@ -178,6 +179,19 @@ describe("Google Sheet Work Items master & per-meeting management", () => {
       projectLeader: "Zhaohua Long",
     })
     expect(parsed[3].acronym).toBe("PWI-FMPAA")
+  })
+
+  it("counts PWIs due before the next plenary date, or within one year when it is not set", () => {
+    const meeting = createMeeting(TEST_MEETING) // starts 2026-11-30
+    syncWorkItemsFromSheet(meeting.id, { fetcher: () => SAMPLE_SHEET_ROWS })
+    const oneYear = getMeetingWorkItemsOverview(meeting.id)
+    expect(oneYear).toMatchObject({ nextPlenaryDate: "", nearDeadlineLimit: "2027-11-30" })
+    expect(oneYear.counts.near2y).toBe(1) // PWI 26039, 2-year deadline 2027-06-27
+    updateMeeting(meeting.id, { nextPlenaryDate: "2027-03-01" }, getMeeting(meeting.id).version)
+    const plenary = getMeetingWorkItemsOverview(meeting.id)
+    expect(plenary).toMatchObject({ nextPlenaryDate: "2027-03-01", nearDeadlineLimit: "2027-03-01" })
+    expect(plenary.counts.near2y).toBe(0)
+    expect(plenary.counts.over2y).toBe(1)
   })
 
   it("reads Latest N-Doc from either the 'Latest N-Doc' or legacy 'Latest Doc' header", () => {

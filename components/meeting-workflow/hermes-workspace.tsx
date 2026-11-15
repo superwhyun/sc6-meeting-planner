@@ -16,9 +16,10 @@ import { Trash2 } from "lucide-react"
 import { api } from "./api"
 import { JobProgressView } from "./job-progress"
 import { MeetingFileDropzone } from "./meeting-file-dropzone"
-import { MeetingMinutesNotes } from "./meeting-minutes-notes"
 import { InputContributions } from "./input-contributions"
 import { MeetingTemplateControls } from "./meeting-template-controls"
+import { WorkItemDecisions } from "./work-item-decisions"
+import { MeetingDecisions } from "./meeting-decisions"
 
 type Overview = { jobs: Array<AgentJob & { progress?: JobProgress }>; inputs: MeetingInput[]; documents: AgentArtifact[] }
 type Draft = { prompt: string; inputIds: string[]; parentJobId?: string; wgListId?: string; scListId?: string }
@@ -32,7 +33,7 @@ const ACTIVE = ["queued", "running"]
 const download = (meetingId: string, id: string) => `/api/meetings/${meetingId}/artifacts/${id}/download`
 
 type CallingNoticeFieldDef = {
-  key: Exclude<keyof MeetingFormInput, "agendaItems" | "timetable" | "mode">
+  key: Exclude<keyof MeetingFormInput, "agendaItems" | "timetable" | "mode" | "contributionNumbersLocked" | "outputNumbersLocked" | "meetingDecisions">
   label: string
   type?: string
   placeholder?: string
@@ -193,7 +194,7 @@ export function HermesWorkspace({
         json: {
           task,
           instruction: draft.prompt,
-          inputIds: noAttach ? [] : task === "final_agenda" ? [draft.wgListId, draft.scListId] : draft.inputIds.filter((id) => data?.inputs.some((f) => f.id === id)),
+          inputIds: noAttach ? [] : task === "final_agenda" && groupType === "WG" ? [draft.wgListId, draft.scListId] : draft.inputIds.filter((id) => data?.inputs.some((f) => f.id === id)),
           parentJobId: draft.parentJobId,
         },
       })
@@ -218,7 +219,7 @@ export function HermesWorkspace({
   const documents = data?.documents.filter((d) => d.task === task) ?? []
   const noAttachmentStage = task === "calling_notice" || task === "draft_agenda"
   const listFile = (id?: string) => (id ? data?.inputs.find((f) => f.id === id) : undefined)
-  const listsMissing = task === "final_agenda" && (!listFile(draft.wgListId) || !listFile(draft.scListId))
+  const listsMissing = task === "final_agenda" && groupType === "WG" && (!listFile(draft.wgListId) || !listFile(draft.scListId))
   const attachedFiles = (data?.inputs ?? []).filter((f) => draft.inputIds.includes(f.id))
   const resolutionsSrcTask = groupType === "WG" ? "draft_recommendations" : "meeting_minutes"
   const resolutionsSrcLabel = groupType === "WG" ? "Recommendations" : "Meeting Minutes"
@@ -243,7 +244,7 @@ export function HermesWorkspace({
       })}</nav>
       {connection ? <p className="text-sm text-muted-foreground" role="status">{connection}</p> : null}
       {error ? <p role="alert" className="text-sm text-red-600">{error}</p> : null}
-      {showContributions ? <InputContributions meetingId={meetingId} meeting={meeting} onMeetingChange={onMeetingChange} /> : <>
+      {showContributions ? <InputContributions meetingId={meetingId} meeting={meeting} onMeetingChange={onMeetingChange} hasWorkItems={groupType === "WG"} /> : <>
       <section className="space-y-4 rounded-lg border p-4" aria-label="문서 생성">
         <h2 className="font-semibold">{AGENT_TASK_LABELS[task]} 작성</h2>
         <MeetingTemplateControls key={`${task}/${groupType}`} task={task} groupType={groupType} disabled={busy} />
@@ -307,7 +308,7 @@ export function HermesWorkspace({
             ) : null}
           </div>
         ) : null}
-        {task === "final_agenda" ? (
+        {task === "final_agenda" && groupType === "WG" ? (
           <div className="grid gap-3 sm:grid-cols-2" data-testid="final-agenda-lists">
             {LIST_SLOTS.map((slot) => {
               const file = listFile(draft[slot.key])
@@ -327,7 +328,16 @@ export function HermesWorkspace({
             })}
           </div>
         ) : null}
-        {task === "meeting_minutes" && meeting ? <MeetingMinutesNotes meeting={meeting} disabled={busy} onMeetingChange={onMeetingChange} /> : null}
+        {task === "meeting_minutes" ? (
+          <WorkItemDecisions
+            meetingId={meetingId}
+            meeting={meeting}
+            disabled={busy}
+            onMeetingChange={onMeetingChange}
+            hasWorkItems={groupType === "WG"}
+          />
+        ) : null}
+        {task === "meeting_minutes" && meeting ? <MeetingDecisions meeting={meeting} disabled={busy} onMeetingChange={onMeetingChange} isWG={groupType === "WG"} /> : null}
         {task === "draft_resolutions" ? (
           <div className="rounded-lg border bg-muted/20 p-3 text-sm" data-testid="resolutions-source">
             {latestRecommendation
@@ -335,10 +345,10 @@ export function HermesWorkspace({
               : <p className="text-amber-700">{resolutionsSrcLabel} 문서가 없습니다. 먼저 {resolutionsSrcLabel}를 만드세요.</p>}
           </div>
         ) : null}
-        {!noAttachmentStage && task !== "final_agenda" ? (
+        {!noAttachmentStage && !(task === "final_agenda" && groupType === "WG") ? (
           <div className="space-y-2">
             <Label htmlFor="meeting-files">{task === "draft_recommendations" ? "추가 결정 사항 첨부 (선택)" : "파일 첨부"}</Label>
-            {task === "draft_recommendations" ? <p className="text-sm text-muted-foreground">Work Items에 저장한 아이템별 결정 사항과 Meeting Minutes 탭의 기고서별 논의 내용·Output N-Doc을 바탕으로 작성합니다. 그 밖의 결정 사항이 있으면 파일로 첨부하세요.</p> : null}
+            {task === "draft_recommendations" ? <p className="text-sm text-muted-foreground">Meeting Minutes 탭의 Work Item별 결정 사항·할당된 입력 기고서·업로드된 결과문서(Output Document)를 바탕으로 작성합니다. 그 밖의 결정 사항이 있으면 파일로 첨부하세요.</p> : null}
             <MeetingFileDropzone key={task} disabled={busy} onFiles={upload} />
             {attachedFiles.length ? <fieldset className="space-y-1"><legend className="text-sm text-muted-foreground">이번 요청에 첨부한 파일</legend>{attachedFiles.map((file) => <div key={file.id} className="flex items-center gap-2 text-sm">
               <a href={`/api/meetings/${meetingId}/inputs/${file.id}/download`} className="break-all underline">{file.originalName}</a>

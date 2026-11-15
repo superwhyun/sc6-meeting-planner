@@ -34,6 +34,8 @@ export const POST = route<P>(async (req, { meetingId }) => {
   const overview = syncWorkItemsFromSheet(id, {
     spreadsheetUrl: typeof body.spreadsheetUrl === "string" ? body.spreadsheetUrl : undefined,
     sheetName: typeof body.sheetName === "string" ? body.sheetName : undefined,
+    liaisonSheetName: typeof body.liaisonSheetName === "string" ? body.liaisonSheetName : undefined,
+    editorsSheetName: typeof body.editorsSheetName === "string" ? body.editorsSheetName : undefined,
   })
   return NextResponse.json({ overview })
 })

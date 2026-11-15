@@ -156,7 +156,7 @@ describe("MOCK Hermes — durable agent jobs", () => {
 
   it("AG meetings have no Recommendations; Resolutions takes the latest Meeting Minutes", async () => {
     const ag = (await (await createMeetingRoute(req("/api/meetings", { method: "POST", body: { name: "TEST AG", group: "AG 6", groupType: "AG" } }), ctx({}))).json()).meeting.id
-    for (const t of ["meeting_minutes", "draft_resolutions"] as const) {
+    for (const t of ["final_agenda", "meeting_minutes", "draft_resolutions"] as const) {
       await replaceStageTemplate(t, `${t}.docx`, new Uint8Array(readFileSync(stageTemplate(t).absPath)), "AG")
     }
     expect(() => createJob(ag, { task: "draft_recommendations", instruction: "권고" })).toThrow(/AG에는 Recommendations 단계가 없습니다/)
@@ -167,6 +167,12 @@ describe("MOCK Hermes — durable agent jobs", () => {
     const res = createJob(ag, { task: "draft_resolutions" }).job
     expect(res.artifactIds).toEqual([minsDoc.id])
     expect(res.instruction).toContain("AG·AHG는 결정 권한이 없고")
+    // Final Agenda: no WG/SC CSV lists needed, AG prompt, no work items sent to Hermes
+    const fin = createJob(ag, { task: "final_agenda" }).job
+    expect(fin.instruction).toContain("Work Item이 없습니다")
+    await processNextJob(deps(new MockHermes()))
+    await processNextJob(deps(new MockHermes()))
+    expect(sent.get(fin.id)).not.toContain("work items master")
   })
 
   it("Resolutions automatically takes the latest Recommendations document as input", async () => {
@@ -178,9 +184,12 @@ describe("MOCK Hermes — durable agent jobs", () => {
     expect(res.artifactIds).toEqual([recDoc.id])
     await processNextJob(deps(new MockHermes()))
     expect(request(res.id).previous.map((f: { name: string }) => f.name)).toEqual([recDoc.fileName])
+    const refs = request(res.id).references as Array<{ name: string; path: string }>
+    expect(refs.map((r) => r.name)).toEqual(["SC 6 resolution patterns"])
+    expect(readFileSync(refs[0].path, "utf8")).toContain("Extension of the lifetime of the ongoing PWIs")
   })
 
-  it("sends the saved meeting/time/Zoom snapshot and treats an updated timetable as a new request", async () => {
+  it("sends the latest meeting/time/Zoom at run time and treats an updated timetable as a new request", async () => {
     const details = updateMeeting(meetingId, { zoomUrl: "https://zoom.example.invalid/first", timetable: [{ date: "2027-06-07", session: "am1", enabled: true, start: "09:00", end: "10:30", agendaItemIds: [], notes: "General discussion" }] }, 1)
     const first = createJob(meetingId, { task: "meeting_minutes", instruction: "saved schedule" }).job
     updateMeeting(meetingId, { zoomUrl: "https://zoom.example.invalid/updated", timetable: [{ ...details.timetable[0], start: "09:30" }] }, details.version)
@@ -188,9 +197,10 @@ describe("MOCK Hermes — durable agent jobs", () => {
     expect(second.deduplicated).toBe(false)
     expect(second.job.id).not.toBe(first.id)
     await processNextJob(deps(new MockHermes()))
+    // runs use the latest meeting information (only the model comes from the request snapshot)
     const context = request(first.id)
-    expect(context.meeting.zoomUrl).toBe("https://zoom.example.invalid/first")
-    expect(context.meeting.timetable[0].start).toBe("09:00")
+    expect(context.meeting.zoomUrl).toBe("https://zoom.example.invalid/updated")
+    expect(context.meeting.timetable[0].start).toBe("09:30")
     await processNextJob(deps(new MockHermes()))
     const updated = request(second.job.id)
     expect(updated.meeting.zoomUrl).toBe("https://zoom.example.invalid/updated")

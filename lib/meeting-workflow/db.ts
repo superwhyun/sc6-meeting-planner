@@ -173,6 +173,47 @@ const MIGRATIONS: string[] = [
   );
   CREATE INDEX idx_meeting_contributions_meeting ON meeting_contributions(meeting_id, created_at);
   `,
+  // 기고서 번호 고정: 고정된 번호(시작 번호 기준 정수). NULL이면 화면 순서대로 매긴다.
+  `
+  ALTER TABLE meeting_contributions ADD COLUMN fixed_no INTEGER;
+  `,
+  // 기고서 구분: 'input' (Input Contribution 탭) 또는 'output' (Meeting Minutes 탭 결과문서)
+  `
+  ALTER TABLE meeting_contributions ADD COLUMN kind TEXT NOT NULL DEFAULT 'input';
+  `,
+  // 그 밖의 기고서(또는 개별 기고서)별 회의 논의·결정 메모
+  `
+  ALTER TABLE meeting_contributions ADD COLUMN decision_note TEXT NOT NULL DEFAULT '';
+  `,
+  // 리에종 대표 명단: Work Items와 같은 구글 시트의 별도 탭(기본 "Liaison Reps")에서 읽는다.
+  `
+  ALTER TABLE work_item_sources ADD COLUMN liaison_sheet_name TEXT NOT NULL DEFAULT 'Liaison Reps';
+  ALTER TABLE work_item_sources ADD COLUMN liaison_synced_at TEXT;
+  ALTER TABLE work_item_sources ADD COLUMN liaison_error TEXT NOT NULL DEFAULT '';
+  CREATE TABLE liaison_reps (
+    group_key TEXT NOT NULL,
+    row_order INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    liaison_to TEXT NOT NULL,
+    topic TEXT NOT NULL,
+    raw_json TEXT NOT NULL,
+    PRIMARY KEY (group_key, row_order)
+  );
+  `,
+  // 프로젝트 에디터 명단: 그룹이 맡은 전체 표준(발간된 것 포함)의 현재 에디터. 같은 시트의 별도 탭(기본 "Project Editors").
+  `
+  ALTER TABLE work_item_sources ADD COLUMN editors_sheet_name TEXT NOT NULL DEFAULT 'Project Editors';
+  ALTER TABLE work_item_sources ADD COLUMN editors_synced_at TEXT;
+  ALTER TABLE work_item_sources ADD COLUMN editors_error TEXT NOT NULL DEFAULT '';
+  CREATE TABLE project_editors (
+    group_key TEXT NOT NULL,
+    row_order INTEGER NOT NULL,
+    designation TEXT NOT NULL,
+    name TEXT NOT NULL,
+    title TEXT NOT NULL,
+    PRIMARY KEY (group_key, row_order)
+  );
+  `,
 ]
 
 const cache = globalThis as unknown as { __meetingWorkflowDb?: Map<string, Db> }

@@ -5,9 +5,12 @@ import path from "node:path"
 import { randomUUID } from "node:crypto"
 
 import { mergeAgendaItems } from "./agenda-items.ts"
+import { computeOutputAllocation, listContributions } from "./contributions.ts"
 import { getDb, transaction } from "./db.ts"
 import type { CsvAgendaEntry } from "./docx-links.ts"
 import type { Meeting } from "./schemas.ts"
+import { meetingGroupType } from "./schemas.ts"
+import { DEFAULT_EDITORS_SHEET_NAME, DEFAULT_LIAISON_SHEET_NAME, getEditorsSource, getLiaisonSource, syncLiaisonReps, syncProjectEditors, type EditorsSource, type LiaisonSource } from "./liaison-reps.ts"
 import { getMeeting, updateMeeting, WorkflowError } from "./service.ts"
 
 export const DEFAULT_WORK_ITEMS_SPREADSHEET_URL =
@@ -86,6 +89,13 @@ export type MeetingWorkItemView = StoredWorkItem & {
 export type MeetingWorkItemsOverview = {
   source: WorkItemSourceConfig
   assessmentDate: string
+  /** 차기 SC 총회 날짜(없으면 빈 값 → 기준일 + 1년으로 판단) */
+  nextPlenaryDate: string
+  nearDeadlineLimit: string
+  /** 리에종 대표 명단(같은 시트의 별도 탭) */
+  liaison: LiaisonSource
+  /** 프로젝트 에디터 명단(그룹이 맡은 전체 표준, 같은 시트의 별도 탭) */
+  editors: EditorsSource
   items: MeetingWorkItemView[]
   counts: {
     total: number
@@ -168,17 +178,22 @@ export function inferWorkItemCategory(item: Pick<StoredWorkItem, "reference" | "
   return "active"
 }
 
+/** "도래" 판단 마지막 날: 차기 총회 날짜가 있으면 그 날, 없으면 기준일 + 1년. */
+export function nearDeadlineLimit(base: string, nextPlenaryDate = ""): string {
+  if (/^\d{4}-\d{2}-\d{2}$/.test(nextPlenaryDate) && nextPlenaryDate >= base) return nextPlenaryDate
+  return new Date(Date.parse(`${base}T00:00:00Z`) + 365 * 86_400_000).toISOString().slice(0, 10)
+}
+
 export function computePwi2YearStatus(
   category: ResolvedWorkItemCategory,
   twoYearDeadline: string,
   assessmentDate: string,
+  nextPlenaryDate = "",
 ): Pwi2YearStatus {
   if (category !== "pwi" || !/^\d{4}-\d{2}-\d{2}$/.test(twoYearDeadline)) return "n/a"
   const base = /^\d{4}-\d{2}-\d{2}$/.test(assessmentDate) ? assessmentDate : new Date().toISOString().slice(0, 10)
   if (twoYearDeadline < base) return "over_2y"
-  const baseMs = Date.parse(`${base}T00:00:00Z`)
-  const limitDate = new Date(baseMs + 365 * 86_400_000).toISOString().slice(0, 10)
-  if (twoYearDeadline <= limitDate) return "near_2y"
+  if (twoYearDeadline <= nearDeadlineLimit(base, nextPlenaryDate)) return "near_2y"
   return "ok"
 }
 
@@ -428,7 +443,7 @@ export function getMeetingWorkItemsOverview(meetingId: string): MeetingWorkItems
     const categorySetting = ov?.category ?? "auto"
     const category: ResolvedWorkItemCategory =
       categorySetting === "auto" ? inferWorkItemCategory(item) : categorySetting
-    const pwi2YearStatus = computePwi2YearStatus(category, item.twoYearDeadline, assessmentDate)
+    const pwi2YearStatus = computePwi2YearStatus(category, item.twoYearDeadline, assessmentDate, meeting.nextPlenaryDate)
     counts[category]++
     if (pwi2YearStatus === "over_2y") counts.over2y++
     if (pwi2YearStatus === "near_2y") counts.near2y++
@@ -442,7 +457,7 @@ export function getMeetingWorkItemsOverview(meetingId: string): MeetingWorkItems
     }
   })
 
-  return { source, assessmentDate, items, counts }
+  return { source, assessmentDate, nextPlenaryDate: meeting.nextPlenaryDate || "", nearDeadlineLimit: nearDeadlineLimit(assessmentDate, meeting.nextPlenaryDate), liaison: getLiaisonSource(normalizeGroupKey(meeting.group)), editors: getEditorsSource(normalizeGroupKey(meeting.group)), items, counts }
 }
 
 export function syncWorkItemsFromSheet(
@@ -450,6 +465,10 @@ export function syncWorkItemsFromSheet(
   opts: {
     spreadsheetUrl?: string
     sheetName?: string
+    /** 리에종 대표 탭 이름(기본 "Liaison Reps") */
+    liaisonSheetName?: string
+    /** 프로젝트 에디터 탭 이름(기본 "Project Editors") */
+    editorsSheetName?: string
     fetcher?: (spreadsheetId: string, sheetName: string) => string[][]
   } = {},
 ): MeetingWorkItemsOverview {
@@ -524,6 +543,12 @@ export function syncWorkItemsFromSheet(
       )
     }
   })
+
+  // 같은 시트의 리에종 대표 탭(없거나 형식이 달라도 Work Items 불러오기는 그대로 성공)
+  const liaisonSheetName = (opts.liaisonSheetName ?? getLiaisonSource(groupKey).sheetName).trim() || DEFAULT_LIAISON_SHEET_NAME
+  syncLiaisonReps(groupKey, liaisonSheetName, () => fetcher(spreadsheetId, liaisonSheetName), ts)
+  const editorsSheetName = (opts.editorsSheetName ?? getEditorsSource(groupKey).sheetName).trim() || DEFAULT_EDITORS_SHEET_NAME
+  syncProjectEditors(groupKey, editorsSheetName, () => fetcher(spreadsheetId, editorsSheetName), ts)
 
   return getMeetingWorkItemsOverview(meetingId)
 }
@@ -601,6 +626,8 @@ export function buildHermesWorkItemsPayload(
   meetingId: string,
   opts?: { autoSync?: boolean },
 ): Record<string, unknown> | null {
+  // AG·AHG는 Work Item이 없다.
+  if (meetingGroupType(getMeeting(meetingId)) !== "WG") return null
   let overview = getMeetingWorkItemsOverview(meetingId)
   // Work Items 시트를 설정(동기화)한 적 있는 그룹만 자동 동기화한다. AG·AHG처럼 Work Item이 없는 그룹은 건너뜀.
   const sheetConfigured = !!getDb().prepare("SELECT 1 FROM work_item_sources WHERE group_key = ?").get(normalizeGroupKey(getMeeting(meetingId).group))
@@ -615,11 +642,17 @@ export function buildHermesWorkItemsPayload(
   }
   const activeItems = overview.items.filter((i) => i.category !== "excluded")
   if (activeItems.length === 0) return null
+  const inputContribs = listContributions(meetingId, "input")
+  const { outputs: outputDocs, byWorkItem: outputNumbersByWorkItem } = computeOutputAllocation(meetingId)
   return {
     sourceSpreadsheetUrl: overview.source.spreadsheetUrl,
     sheetName: overview.source.sheetName,
     syncedAt: overview.source.syncedAt,
     assessmentDate: overview.assessmentDate,
+    liaisonRepresentatives: overview.liaison.reps,
+    projectEditorRegistry: overview.editors.editors,
+    nextPlenaryDate: overview.nextPlenaryDate || null,
+    nearDeadlineRule: overview.nextPlenaryDate ? `near_2y = 2-year deadline on or before the next plenary (${overview.nextPlenaryDate})` : `near_2y = 2-year deadline within one year of the assessment date (until ${overview.nearDeadlineLimit}); next plenary date not set`,
     items: activeItems.map((i) => ({
       reference: i.reference,
       shortId: i.shortId,
@@ -646,7 +679,20 @@ export function buildHermesWorkItemsPayload(
       editor: i.projectEditor,
       meetingStatus: i.meetingStatus,
       decisionNote: i.decisionNote,
+      inputContributions: inputContribs
+        .filter((c) => c.workItemId === i.id)
+        .map((c) => ({ number: c.number, fileName: c.fileName, title: c.title, submitterName: c.submitterName, submitterEmail: c.submitterEmail, decisionNote: c.decisionNote })),
+      assignedOutputNumbers: outputNumbersByWorkItem[i.id] ?? [],
+      outputDocuments: outputDocs
+        .filter((c) => c.workItemId === i.id)
+        .map((c) => ({ number: c.number, fileName: c.fileName, title: c.title })),
       raw: i.raw,
     })),
+    otherInputContributions: inputContribs
+      .filter((c) => !c.workItemId)
+      .map((c) => ({ number: c.number, fileName: c.fileName, title: c.title, submitterName: c.submitterName, submitterEmail: c.submitterEmail, decisionNote: c.decisionNote })),
+    otherOutputDocuments: outputDocs
+      .filter((c) => !c.workItemId)
+      .map((c) => ({ number: c.number, fileName: c.fileName, title: c.title })),
   }
 }
