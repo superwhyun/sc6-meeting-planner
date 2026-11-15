@@ -44,7 +44,6 @@ pnpm exec tsx scripts/meeting-workflow/agent-worker.ts
 ```
 
 Hermes는 filldoc 스킬과 터미널·파일 도구를 쓸 수 있어야 한다(`filldoc` CLI가 PATH에 있어야 함).
-`scripts/meeting-workflow/hermes_sandbox.py`의 `prepare` / `run`으로 이 구성의 로컬 Hermes API 서버를 띄울 수 있다.
 앱에 사용자 인증은 없다. 기존 로컬/명시적 호스트·Origin 제한을 유지한다.
 
 ## 기존 데이터

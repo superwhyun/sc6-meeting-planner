@@ -23,12 +23,10 @@ test("meeting → files and prompt → Hermes question → follow-up → DOCX �
   await page.getByLabel("프롬프트", { exact: true }).fill("자료를 읽고 Calling Notice를 만들어 주세요. 부족한 정보는 물어보세요.")
   await page.getByRole("button", { name: "문서 생성", exact: true }).click()
   await expect(page.getByTestId("job").first()).toHaveAttribute("data-status", "queued")
-  let jobId = ""
   let context: ReturnType<typeof parseRunInput>
   const mock = (render: boolean) => ({
     baseUrl: "http://127.0.0.1:1",
     createRun: async ({ input }: { input: string }) => {
-      jobId = input.match(/job_id: (\S+)/)![1]
       context = parseRunInput(input)
       if (render) await renderLikeHermes(input, "notice.docx")
       return { runId: "run_browsermock123456", replayed: false }

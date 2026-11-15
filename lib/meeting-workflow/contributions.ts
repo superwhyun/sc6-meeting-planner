@@ -159,10 +159,6 @@ export function computeOutputAllocation(meetingId: string): {
   return { outputs, byWorkItem }
 }
 
-export function getOutputNumbersByWorkItem(meetingId: string): Record<string, string[]> {
-  return computeOutputAllocation(meetingId).byWorkItem
-}
-
 /**
  * 기고서/결과문서 목록(화면 순서): Work Item 순서(시트 순) → 그 안에서 올린 순서, 그다음 그 밖의 문서(올린 순서).
  * 번호: 고정 전에는 화면 순서대로 시작 번호부터 매기고, 고정 후에는 저장된 번호(늦게 낸 것은 마지막 번호 + 1)를 쓴다.

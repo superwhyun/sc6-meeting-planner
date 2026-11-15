@@ -5,7 +5,7 @@ import { Textarea } from "@/components/ui/textarea"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Button } from "@/components/ui/button"
-import { Loader2, Check, Table, Plus, Trash2, Braces, Text } from "lucide-react"
+import { Loader2, Check, Table, Plus, Trash2, Braces } from "lucide-react"
 import type { Placeholder } from "@/app/page"
 
 type Props = {

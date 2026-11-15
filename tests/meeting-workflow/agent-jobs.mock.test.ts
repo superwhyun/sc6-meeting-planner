@@ -2,7 +2,6 @@
  * MOCK Hermes 계약 테스트. 여기의 Hermes는 테스트 대역(MockHermes)이며 실제 Hermes 실행 증거가 아니다.
  * 실제 Hermes→filldoc 실행은 scripts/meeting-workflow/live-e2e.ts 로 별도 검증한다.
  */
-import { createHash } from "node:crypto"
 import { existsSync, readFileSync, writeFileSync } from "node:fs"
 import PizZip from "pizzip"
 
@@ -26,7 +25,6 @@ import { replaceStageTemplate, stageTemplate } from "../../lib/meeting-workflow/
 import { buildInput } from "../../lib/meeting-workflow/agent/prompt.ts"
 import { getDb } from "../../lib/meeting-workflow/db.ts"
 import { docxText } from "../../lib/meeting-workflow/render.ts"
-import { CALLING_NOTICE_TEST_DATA } from "./fixtures/calling-notice-data.ts"
 import { buildContributionsWorkbook } from "./fixtures/contributions-workbook.ts"
 import { ctx, freshDataDir, req, TEST_MEETING } from "./helpers.ts"
 

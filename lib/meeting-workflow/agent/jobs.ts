@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto"
-import { existsSync, readFileSync, rmSync } from "node:fs"
+import { readFileSync, rmSync } from "node:fs"
 import path from "node:path"
 
 import { REASONING_EFFORTS, meetingGroupType, type GroupType, type Meeting, type ReasoningEffort } from "../schemas.ts"
@@ -231,12 +231,6 @@ export function resolutionsSource(meetingId: string, groupType: GroupType): { la
   const srcTask = groupType === "WG" ? "draft_recommendations" : "meeting_minutes"
   const r = getDb().prepare("SELECT * FROM agent_artifacts WHERE meeting_id = ? AND task = ? ORDER BY created_at DESC LIMIT 1").get(meetingId, srcTask) as Row | undefined
   return { label: groupType === "WG" ? "Recommendations" : "Meeting Minutes", artifact: r ? rowToArtifact(r) : null }
-}
-
-/** 이번 회의에서 가장 최근에 만들어진 Recommendations 문서. */
-export function latestRecommendations(meetingId: string): AgentArtifact | null {
-  const r = getDb().prepare("SELECT * FROM agent_artifacts WHERE meeting_id = ? AND task = 'draft_recommendations' ORDER BY created_at DESC LIMIT 1").get(meetingId) as Row | undefined
-  return r ? rowToArtifact(r) : null
 }
 
 /**

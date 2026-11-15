@@ -26,15 +26,6 @@ export type ResolvedWorkItemCategory = "joint" | "active" | "pwi" | "excluded"
 export const WORK_ITEM_MEETING_STATUSES = ["", "discussed", "agreed", "progressed", "extended", "hold"] as const
 export type WorkItemMeetingStatus = (typeof WORK_ITEM_MEETING_STATUSES)[number]
 
-export const WORK_ITEM_MEETING_STATUS_LABELS: Record<WorkItemMeetingStatus, string> = {
-  "": "미정",
-  discussed: "논의 완료",
-  agreed: "합의 (Agreed)",
-  progressed: "단계 승격 (Progressed)",
-  extended: "기한 연장 (Extended)",
-  hold: "보류 (Hold)",
-}
-
 export type Pwi2YearStatus = "over_2y" | "near_2y" | "ok" | "n/a"
 
 export type WorkItemSourceConfig = {
