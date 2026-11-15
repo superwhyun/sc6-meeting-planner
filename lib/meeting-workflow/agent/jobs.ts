@@ -45,12 +45,12 @@ const rowToInput = (r: Row): MeetingInput => ({
   createdAt: String(r.created_at),
 })
 
-export function addInput(meetingId: string, originalName: string, bytes: Uint8Array, note = "", opts: { maxBytes?: number } = {}): MeetingInput {
+export function addInput(meetingId: string, originalName: string, bytes: Uint8Array, note = "", opts: { maxBytes?: number; allowedExts?: readonly string[] } = {}): MeetingInput {
   getMeeting(meetingId)
   const name = displayFileName(originalName)
   let ext: string
   try {
-    ext = checkInputFile(name, bytes, opts.maxBytes)
+    ext = checkInputFile(name, bytes, opts.maxBytes, opts.allowedExts)
   } catch (e) {
     if (e instanceof InputFileError) throw new WorkflowError(400, e.message)
     throw e

@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto"
 import PizZip from "pizzip"
 
 import { addInput, deleteInput } from "./agent/jobs.ts"
-import { MAX_CONTRIBUTION_BYTES } from "./file-limits.ts"
+import { CONTRIBUTION_EXTS, MAX_CONTRIBUTION_BYTES } from "./file-limits.ts"
 import { readStored } from "./storage.ts"
 import { getDb, transaction } from "./db.ts"
 import type { Meeting } from "./schemas.ts"
@@ -243,7 +243,7 @@ export function addContribution(
     }
   }
   const notePrefix = kind === "output" ? "output-doc" : "contribution"
-  const input = addInput(meetingId, fileName, bytes, workItemId ? `${notePrefix}:work-item` : `${notePrefix}:other`, { maxBytes: MAX_CONTRIBUTION_BYTES })
+  const input = addInput(meetingId, fileName, bytes, workItemId ? `${notePrefix}:work-item` : `${notePrefix}:other`, { maxBytes: MAX_CONTRIBUTION_BYTES, allowedExts: kind === "input" ? CONTRIBUTION_EXTS : undefined })
   const id = randomUUID()
   getDb()
     .prepare(

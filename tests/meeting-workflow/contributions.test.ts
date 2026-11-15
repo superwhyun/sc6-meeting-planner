@@ -11,7 +11,7 @@ import { buildHermesWorkItemsPayload, syncWorkItemsFromSheet } from "../../lib/m
 import { createMeeting, updateMeeting } from "../../lib/meeting-workflow/service.ts"
 import { ctx, freshDataDir, req, TEST_MEETING } from "./helpers.ts"
 
-const post = (meetingId: string, fields: Record<string, string>, name = "contrib.txt", body: string = "TEST DATA contribution") => {
+const post = (meetingId: string, fields: Record<string, string>, name = "contrib.txt", body: string | Uint8Array<ArrayBuffer> = "TEST DATA contribution") => {
   const form = new FormData()
   form.append("file", new File([body], name))
   for (const [k, v] of Object.entries(fields)) form.append(k, v)
@@ -52,6 +52,21 @@ describe("Input Contribution", () => {
     expect(res.status).toBe(200)
     expect(res.headers.get("content-disposition")).toContain("N590-N591.zip")
     expect(Object.keys(new PizZip(Buffer.from(await res.arrayBuffer())).files)).toEqual(["N590-first.txt", "N591-두번째 문서.txt"])
+  })
+
+  it("accepts pptx for input contributions only, and checks its structure", async () => {
+    const m = createMeeting(TEST_MEETING)
+    const pptx = new PizZip()
+    pptx.file("[Content_Types].xml", "<Types/>")
+    pptx.file("ppt/presentation.xml", "<p:presentation/>")
+    const pptxBytes = new Uint8Array(pptx.generate({ type: "uint8array" }))
+    expect((await post(m.id, { title: "Slides" }, "slides.pptx", pptxBytes)).status).toBe(201)
+    const notPptx = new PizZip()
+    notPptx.file("word/document.xml", "<w:document/>")
+    expect((await post(m.id, { title: "Fake" }, "fake.pptx", new Uint8Array(notPptx.generate({ type: "uint8array" })))).status).toBe(400)
+    expect((await post(m.id, { title: "Text" }, "text.pptx", "TEST DATA")).status).toBe(400)
+    expect((await post(m.id, { kind: "output", title: "Output text" }, "out.txt")).status).toBe(201)
+    expect((await post(m.id, { kind: "output", title: "Output slides" }, "slides.pptx", pptxBytes)).status).toBe(400)
   })
 
   it("accepts contribution files larger than 10MB (up to 50MB)", async () => {

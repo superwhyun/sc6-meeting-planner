@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import type { Contribution } from "@/lib/meeting-workflow/contributions"
-import { INPUT_EXTS, MAX_CONTRIBUTION_BYTES } from "@/lib/meeting-workflow/file-limits"
+import { CONTRIBUTION_EXTS, MAX_CONTRIBUTION_BYTES } from "@/lib/meeting-workflow/file-limits"
 import { formatLocalDateTime } from "@/lib/meeting-workflow/format"
 import type { Meeting } from "@/lib/meeting-workflow/schemas"
 import type { MeetingWorkItemsOverview } from "@/lib/meeting-workflow/work-items"
@@ -17,10 +17,10 @@ import { api } from "./api"
 
 type WorkItem = MeetingWorkItemsOverview["items"][number]
 
-const ACCEPT = INPUT_EXTS.map((ext) => `.${ext}`).join(",")
+const ACCEPT = CONTRIBUTION_EXTS.map((ext) => `.${ext}`).join(",")
 
 function checkFile(file: File): string | null {
-  if (!(INPUT_EXTS as readonly string[]).includes(file.name.split(".").pop()?.toLowerCase() ?? "")) return `${file.name}: 지원하지 않는 파일 형식입니다 (${INPUT_EXTS.join(", ")})`
+  if (!(CONTRIBUTION_EXTS as readonly string[]).includes(file.name.split(".").pop()?.toLowerCase() ?? "")) return `${file.name}: 지원하지 않는 파일 형식입니다 (${CONTRIBUTION_EXTS.join(", ")})`
   if (file.size === 0) return `${file.name}: 빈 파일입니다.`
   if (file.size > MAX_CONTRIBUTION_BYTES) return `${file.name}: ${(file.size / 1024 / 1024).toFixed(1)}MB — 파일당 최대 ${MAX_CONTRIBUTION_BYTES / 1024 / 1024}MB까지 올릴 수 있습니다.`
   return null
@@ -207,7 +207,7 @@ export function InputContributions({ meetingId, meeting, onMeetingChange, hasWor
           </div>
           <DropZone label="그 밖의 문서" disabled={busy} onFile={(f) => void uploadOther(f)} />
           {errorFor("other")}
-          <p className="text-xs text-muted-foreground">제목을 입력한 뒤 파일을 올리면 위 목록에 추가됩니다. {INPUT_EXTS.join(" · ").toUpperCase()} · 파일당 {MAX_CONTRIBUTION_BYTES / 1024 / 1024}MB</p>
+          <p className="text-xs text-muted-foreground">제목을 입력한 뒤 파일을 올리면 위 목록에 추가됩니다. {CONTRIBUTION_EXTS.join(" · ").toUpperCase()} · 파일당 {MAX_CONTRIBUTION_BYTES / 1024 / 1024}MB</p>
         </div>
       </section>
     </div>
