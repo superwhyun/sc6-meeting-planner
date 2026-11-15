@@ -12,14 +12,13 @@ import { AGENT_TASKS, AGENT_TASK_LABELS, NON_WG_HIDDEN_TASKS, taskPromptFor, typ
 import { meetingGroupType, type GroupType, type Meeting, type MeetingInput as MeetingFormInput } from "@/lib/meeting-workflow/schemas"
 import { INPUT_EXTS, MAX_INPUT_BYTES, MAX_UPLOAD_FILES, MAX_UPLOAD_TOTAL_BYTES } from "@/lib/meeting-workflow/file-limits"
 import { formatLocalDateTime } from "@/lib/meeting-workflow/format"
-import { Trash2 } from "lucide-react"
+import { ChevronDown, ChevronRight, Trash2 } from "lucide-react"
 import { api } from "./api"
 import { JobProgressView } from "./job-progress"
 import { MeetingFileDropzone } from "./meeting-file-dropzone"
 import { InputContributions } from "./input-contributions"
 import { MeetingTemplateControls } from "./meeting-template-controls"
 import { WorkItemDecisions } from "./work-item-decisions"
-import { MeetingDecisions } from "./meeting-decisions"
 
 type Overview = { jobs: Array<AgentJob & { progress?: JobProgress }>; inputs: MeetingInput[]; documents: AgentArtifact[] }
 type Draft = { prompt: string; inputIds: string[]; parentJobId?: string; wgListId?: string; scListId?: string }
@@ -30,6 +29,10 @@ const LIST_SLOTS: Array<{ key: ListSlot; label: string; hint: string }> = [
 ]
 const defaultDraft = (task: AgentTask, groupType: GroupType = "WG"): Draft => ({ prompt: taskPromptFor(task, groupType), inputIds: [] })
 const ACTIVE = ["queued", "running"]
+/** 첨부 파일 없이 앱 데이터만으로 만드는 단계 (Minutes·Recommendations·Resolutions는 Meeting Minutes 체크리스트와 이전 문서를 자동으로 사용) */
+const NO_ATTACHMENT_TASKS: readonly AgentTask[] = ["calling_notice", "draft_agenda", "meeting_minutes", "draft_recommendations", "draft_resolutions"]
+/** 프롬프트를 기본으로 접어 두는 단계 (필요할 때 펼쳐서 확인·수정) */
+const COLLAPSED_PROMPT_TASKS: readonly AgentTask[] = ["meeting_minutes", "draft_recommendations", "draft_resolutions"]
 const download = (meetingId: string, id: string) => `/api/meetings/${meetingId}/artifacts/${id}/download`
 
 type CallingNoticeFieldDef = {
@@ -83,6 +86,7 @@ export function HermesWorkspace({
   const [connection, setConnection] = useState("")
   const [cnPatch, setCnPatch] = useState<Partial<Record<CallingNoticeFieldDef["key"], string>>>({})
   const [showAllCnFields, setShowAllCnFields] = useState(false)
+  const [promptOpen, setPromptOpen] = useState<Partial<Record<AgentTask, boolean>>>({})
   const groupType: GroupType = meeting ? meetingGroupType(meeting) : "WG"
   const draft = drafts[task] ?? defaultDraft(task, groupType)
   const visibleTasks = AGENT_TASKS.filter((t) => groupType === "WG" || !NON_WG_HIDDEN_TASKS.includes(t))
@@ -189,7 +193,7 @@ export function HermesWorkspace({
         const ok = await saveCallingNoticeFields()
         if (!ok) return
       }
-      const noAttach = task === "calling_notice" || task === "draft_agenda"
+      const noAttach = NO_ATTACHMENT_TASKS.includes(task)
       const res = await api<{ job: AgentJob; deduplicated: boolean }>(`/api/meetings/${meetingId}/agent-jobs`, {
         json: {
           task,
@@ -217,7 +221,9 @@ export function HermesWorkspace({
   const activeJob = jobs.find((j) => ACTIVE.includes(j.status))
   const latestJob = jobs[0]
   const documents = data?.documents.filter((d) => d.task === task) ?? []
-  const noAttachmentStage = task === "calling_notice" || task === "draft_agenda"
+  const noAttachmentStage = NO_ATTACHMENT_TASKS.includes(task)
+  const promptCollapsible = COLLAPSED_PROMPT_TASKS.includes(task)
+  const promptVisible = !promptCollapsible || !!promptOpen[task] || !!draft.parentJobId
   const listFile = (id?: string) => (id ? data?.inputs.find((f) => f.id === id) : undefined)
   const listsMissing = task === "final_agenda" && groupType === "WG" && (!listFile(draft.wgListId) || !listFile(draft.scListId))
   const attachedFiles = (data?.inputs ?? []).filter((f) => draft.inputIds.includes(f.id))
@@ -337,7 +343,6 @@ export function HermesWorkspace({
             hasWorkItems={groupType === "WG"}
           />
         ) : null}
-        {task === "meeting_minutes" && meeting ? <MeetingDecisions meeting={meeting} disabled={busy} onMeetingChange={onMeetingChange} isWG={groupType === "WG"} /> : null}
         {task === "draft_resolutions" ? (
           <div className="rounded-lg border bg-muted/20 p-3 text-sm" data-testid="resolutions-source">
             {latestRecommendation
@@ -345,10 +350,14 @@ export function HermesWorkspace({
               : <p className="text-amber-700">{resolutionsSrcLabel} 문서가 없습니다. 먼저 {resolutionsSrcLabel}를 만드세요.</p>}
           </div>
         ) : null}
+        {task === "draft_recommendations" ? (
+          <p className="rounded-lg border bg-muted/20 p-3 text-sm text-muted-foreground" data-testid="recommendations-source">
+            Meeting Minutes 탭의 결의 체크리스트(Work Item별 결정·그 밖의 기고서 결정·산출 문서·리에종·에디터·차기 일정 등)를 바탕으로 작성합니다.
+          </p>
+        ) : null}
         {!noAttachmentStage && !(task === "final_agenda" && groupType === "WG") ? (
           <div className="space-y-2">
-            <Label htmlFor="meeting-files">{task === "draft_recommendations" ? "추가 결정 사항 첨부 (선택)" : "파일 첨부"}</Label>
-            {task === "draft_recommendations" ? <p className="text-sm text-muted-foreground">Meeting Minutes 탭의 Work Item별 결정 사항·할당된 입력 기고서·업로드된 결과문서(Output Document)를 바탕으로 작성합니다. 그 밖의 결정 사항이 있으면 파일로 첨부하세요.</p> : null}
+            <Label htmlFor="meeting-files">파일 첨부</Label>
             <MeetingFileDropzone key={task} disabled={busy} onFiles={upload} />
             {attachedFiles.length ? <fieldset className="space-y-1"><legend className="text-sm text-muted-foreground">이번 요청에 첨부한 파일</legend>{attachedFiles.map((file) => <div key={file.id} className="flex items-center gap-2 text-sm">
               <a href={`/api/meetings/${meetingId}/inputs/${file.id}/download`} className="break-all underline">{file.originalName}</a>
@@ -357,8 +366,22 @@ export function HermesWorkspace({
           </div>
         ) : null}
         <div className="space-y-2">
-          <Label htmlFor="document-prompt">프롬프트</Label>
-          <Textarea id="document-prompt" rows={6} maxLength={12000} value={draft.prompt} disabled={busy} onChange={(e) => edit({ prompt: e.target.value })} placeholder="첨부 자료로 어떤 문서를 만들지 알려주세요." />
+          {promptCollapsible ? (
+            <button
+              type="button"
+              className="flex items-center gap-1 text-sm font-medium"
+              aria-expanded={promptVisible}
+              aria-controls="document-prompt-panel"
+              onClick={() => setPromptOpen((all) => ({ ...all, [task]: !promptVisible }))}
+            >
+              {promptVisible ? <ChevronDown className="h-4 w-4" aria-hidden="true" /> : <ChevronRight className="h-4 w-4" aria-hidden="true" />}
+              프롬프트 {promptVisible ? "접기" : "펼쳐 보기"}
+            </button>
+          ) : null}
+          <div id="document-prompt-panel" hidden={!promptVisible} className="space-y-2">
+            <Label htmlFor="document-prompt" className={promptCollapsible ? "sr-only" : undefined}>프롬프트</Label>
+            <Textarea id="document-prompt" rows={6} maxLength={12000} value={draft.prompt} disabled={busy} onChange={(e) => edit({ prompt: e.target.value })} placeholder="첨부 자료로 어떤 문서를 만들지 알려주세요." />
+          </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <Button onClick={() => void submit()} disabled={busy || generationBlocked || !data || !draft.prompt.trim() || listsMissing || recommendationMissing}>{draft.parentJobId ? "이어서 요청" : "문서 생성"}</Button>

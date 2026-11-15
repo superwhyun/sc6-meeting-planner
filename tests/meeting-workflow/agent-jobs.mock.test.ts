@@ -173,6 +173,8 @@ describe("MOCK Hermes — durable agent jobs", () => {
     await processNextJob(deps(new MockHermes()))
     await processNextJob(deps(new MockHermes()))
     expect(sent.get(fin.id)).not.toContain("work items master")
+    expect(sent.get(mins.id)).toContain("resolution checklist & contributions (JSON):")
+    expect(sent.get(res.id)).toContain("resolution checklist & contributions (JSON):")
   })
 
   it("Resolutions automatically takes the latest Recommendations document as input", async () => {
@@ -184,6 +186,8 @@ describe("MOCK Hermes — durable agent jobs", () => {
     expect(res.artifactIds).toEqual([recDoc.id])
     await processNextJob(deps(new MockHermes()))
     expect(request(res.id).previous.map((f: { name: string }) => f.name)).toEqual([recDoc.fileName])
+    expect(sent.get(rec.id)).toContain("resolution checklist & contributions (JSON):")
+    expect(sent.get(res.id)).toContain("resolution checklist & contributions (JSON):")
     const refs = request(res.id).references as Array<{ name: string; path: string }>
     expect(refs.map((r) => r.name)).toEqual(["SC 6 resolution patterns"])
     expect(readFileSync(refs[0].path, "utf8")).toContain("Extension of the lifetime of the ongoing PWIs")

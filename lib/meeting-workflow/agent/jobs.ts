@@ -15,7 +15,7 @@ import { trimXlsx } from "../xlsx-trim.ts"
 import { verifiedTemplates } from "../template-registry.ts"
 import { HermesHttpError, MIN_JOB_TIMEOUT_SECONDS, type HermesClient, type HermesRun } from "./hermes.ts"
 import { stageTemplate } from "../stage-templates.ts"
-import { buildHermesWorkItemsPayload } from "../work-items.ts"
+import { buildHermesChecklistPayload, buildHermesWorkItemsPayload } from "../work-items.ts"
 import { AGENT_TASK_LABELS, AGENT_TASKS, FINAL_AGENDA_LIST_LABELS, NON_WG_HIDDEN_TASKS, STAGE_TEMPLATES, buildInput, buildInstructions, checkTaskPrompt, defaultTaskPrompt, readReply, type AgentTask, type FinalMessage, type RunRequest } from "./prompt.ts"
 
 /**
@@ -283,8 +283,10 @@ export function createJob(meetingId: string, body: CreateJobInput, opts: { timeo
     if (!r) throw new WorkflowError(404, "첨부할 문서를 찾을 수 없습니다")
     return r
   })
+  const CHECKLIST_TASKS: readonly AgentTask[] = ["meeting_minutes", "draft_recommendations", "draft_resolutions"]
   const workItemsPayload = buildHermesWorkItemsPayload(meetingId)
-  const requestHash = sha256(JSON.stringify({ meetingId, meetingVersion: meeting.version, task, instruction, reasoningEffort, inputs: task === "final_agenda" ? inputs.map((i) => i.sha256) : inputs.map((i) => i.sha256).sort(), artifacts: artifacts.map((a) => a.sha256).sort(), parent: parent?.id ?? null, workItems: workItemsPayload }))
+  const checklistPayload = !workItemsPayload && CHECKLIST_TASKS.includes(task) ? buildHermesChecklistPayload(meetingId) : null
+  const requestHash = sha256(JSON.stringify({ meetingId, meetingVersion: meeting.version, task, instruction, reasoningEffort, inputs: task === "final_agenda" ? inputs.map((i) => i.sha256) : inputs.map((i) => i.sha256).sort(), artifacts: artifacts.map((a) => a.sha256).sort(), parent: parent?.id ?? null, workItems: workItemsPayload, resolutionChecklist: checklistPayload }))
   const db = getDb()
   return transaction(db, () => {
     const same = db.prepare("SELECT * FROM agent_jobs WHERE meeting_id = ? AND request_hash = ? ORDER BY created_at DESC").all(meetingId, requestHash) as Row[]
@@ -462,12 +464,15 @@ function runRequest(job: AgentJob): RunRequest {
   if (!template.ok) throw new WorkflowError(409, `${template.fileName}: ${template.problem ?? "사용할 수 없는 템플릿"}`)
   const parent = job.parentJobId ? getJobById(job.parentJobId) : null
   const workItems = buildHermesWorkItemsPayload(job.meetingId)
+  const checklistTasks: readonly AgentTask[] = ["meeting_minutes", "draft_recommendations", "draft_resolutions"]
+  const resolutionChecklist = !workItems && checklistTasks.includes(job.task) ? buildHermesChecklistPayload(job.meetingId) : null
   return {
     jobId: job.id,
     task: job.task,
     instruction: job.instruction,
     meeting: meetingFields,
     ...(workItems ? { workItems } : {}),
+    ...(resolutionChecklist ? { resolutionChecklist } : {}),
     inputs,
     previous,
     ...(job.task === "draft_recommendations" || job.task === "draft_resolutions" ? { references: [{ name: "SC 6 resolution patterns", path: path.join(process.cwd(), "template", "meeting-workflow", "reference", "sc6-resolution-patterns.md") }] } : {}),

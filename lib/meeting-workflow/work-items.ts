@@ -11,6 +11,7 @@ import type { CsvAgendaEntry } from "./docx-links.ts"
 import type { Meeting } from "./schemas.ts"
 import { meetingGroupType } from "./schemas.ts"
 import { DEFAULT_EDITORS_SHEET_NAME, DEFAULT_LIAISON_SHEET_NAME, getEditorsSource, getLiaisonSource, syncLiaisonReps, syncProjectEditors, type EditorsSource, type LiaisonSource } from "./liaison-reps.ts"
+import { computeResolutionChecklist } from "./resolution-checklist.ts"
 import { getMeeting, updateMeeting, WorkflowError } from "./service.ts"
 
 export const DEFAULT_WORK_ITEMS_SPREADSHEET_URL =
@@ -644,6 +645,16 @@ export function buildHermesWorkItemsPayload(
   if (activeItems.length === 0) return null
   const inputContribs = listContributions(meetingId, "input")
   const { outputs: outputDocs, byWorkItem: outputNumbersByWorkItem } = computeOutputAllocation(meetingId)
+  const meeting = getMeeting(meetingId)
+  const resolutionChecklist = computeResolutionChecklist({
+    meeting,
+    items: activeItems,
+    inputs: inputContribs,
+    outputs: outputDocs,
+    outputNumbersByWorkItem,
+    editors: overview.editors,
+    liaison: overview.liaison,
+  })
   return {
     sourceSpreadsheetUrl: overview.source.spreadsheetUrl,
     sheetName: overview.source.sheetName,
@@ -651,6 +662,7 @@ export function buildHermesWorkItemsPayload(
     assessmentDate: overview.assessmentDate,
     liaisonRepresentatives: overview.liaison.reps,
     projectEditorRegistry: overview.editors.editors,
+    resolutionChecklist,
     nextPlenaryDate: overview.nextPlenaryDate || null,
     nearDeadlineRule: overview.nextPlenaryDate ? `near_2y = 2-year deadline on or before the next plenary (${overview.nextPlenaryDate})` : `near_2y = 2-year deadline within one year of the assessment date (until ${overview.nearDeadlineLimit}); next plenary date not set`,
     items: activeItems.map((i) => ({
@@ -688,6 +700,34 @@ export function buildHermesWorkItemsPayload(
         .map((c) => ({ number: c.number, fileName: c.fileName, title: c.title })),
       raw: i.raw,
     })),
+    otherInputContributions: inputContribs
+      .filter((c) => !c.workItemId)
+      .map((c) => ({ number: c.number, fileName: c.fileName, title: c.title, submitterName: c.submitterName, submitterEmail: c.submitterEmail, decisionNote: c.decisionNote })),
+    otherOutputDocuments: outputDocs
+      .filter((c) => !c.workItemId)
+      .map((c) => ({ number: c.number, fileName: c.fileName, title: c.title })),
+  }
+}
+
+/**
+ * AG·AHG 회의 또는 Work Items 시트가 아직 없는 회의에서 Minutes 탭의 결의 체크리스트와
+ * 그 밖의 기고서·결과문서를 Hermes(Minutes/Recommendations/Resolutions)에 전달하기 위한 payload.
+ */
+export function buildHermesChecklistPayload(meetingId: string): Record<string, unknown> {
+  const meeting = getMeeting(meetingId)
+  const groupKey = normalizeGroupKey(meeting.group)
+  const liaison = getLiaisonSource(groupKey)
+  const inputContribs = listContributions(meetingId, "input")
+  const { outputs: outputDocs } = computeOutputAllocation(meetingId)
+  const resolutionChecklist = computeResolutionChecklist({
+    meeting,
+    inputs: inputContribs,
+    outputs: outputDocs,
+    liaison,
+  })
+  return {
+    liaisonRepresentatives: liaison.reps,
+    resolutionChecklist,
     otherInputContributions: inputContribs
       .filter((c) => !c.workItemId)
       .map((c) => ({ number: c.number, fileName: c.fileName, title: c.title, submitterName: c.submitterName, submitterEmail: c.submitterEmail, decisionNote: c.decisionNote })),

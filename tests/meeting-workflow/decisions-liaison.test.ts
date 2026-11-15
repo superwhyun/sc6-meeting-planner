@@ -3,8 +3,9 @@ import { readFileSync } from "node:fs"
 import { beforeEach, describe, expect, it } from "vitest"
 
 import { PUT as putDecision } from "../../app/api/meetings/[meetingId]/decisions/route.ts"
-import { createMeeting, getMeeting } from "../../lib/meeting-workflow/service.ts"
-import { buildHermesWorkItemsPayload, syncWorkItemsFromSheet } from "../../lib/meeting-workflow/work-items.ts"
+import { computeResolutionChecklist } from "../../lib/meeting-workflow/resolution-checklist.ts"
+import { createMeeting, getMeeting, updateMeetingDecision } from "../../lib/meeting-workflow/service.ts"
+import { buildHermesWorkItemsPayload, getMeetingWorkItemsOverview, syncWorkItemsFromSheet, updateMeetingWorkItem } from "../../lib/meeting-workflow/work-items.ts"
 import { ctx, freshDataDir, req, TEST_MEETING } from "./helpers.ts"
 
 const WORK_ITEMS = [["Reference", "Document title", "Current stage"], ["ISO/IEC PWI 11111", "TEST A", "00.00"]]
@@ -52,5 +53,62 @@ describe("meeting decisions and liaison representatives", () => {
     expect(overview.editors.editors[0]).toMatchObject({ designation: "16512-All", name: "Shin-Gak KANG" })
     expect(overview.editors.editors.find((e) => e.designation === "PWI-UMFIM")?.name).toBe("Junyi XIE, Chi ZHANG, Siliang SUO, Yang FANG, Pei LI")
     expect(buildHermesWorkItemsPayload(m.id)?.projectEditorRegistry).toHaveLength(52)
+  })
+
+  it("computes the 11-item resolution checklist for WG and includes it in the Hermes payload", () => {
+    const m = createMeeting(TEST_MEETING)
+    const rows = [
+      ["Reference", "Document title", "Current stage", "2 Year Deadline"],
+      ["ISO/IEC PWI 11111", "TEST PWI", "00.00", "2026-10-01"],
+      ["ISO/IEC WD 22222", "TEST Project", "20.20", "-"],
+    ]
+    const editors = [["Designation", "Name", "Title"], ["16512-All", "Shin-Gak KANG", "RMCP"]]
+    syncWorkItemsFromSheet(m.id, {
+      fetcher: (_id, tab) => (tab === "Project Editors" ? editors : tab === "Liaison Reps" ? REPS : rows),
+    })
+
+    const initialPayload = buildHermesWorkItemsPayload(m.id) as {
+      resolutionChecklist: Array<{ key: string; step: number; status: string }>
+    }
+    expect(initialPayload.resolutionChecklist.map((c) => c.key)).toEqual([
+      "nextInterim",
+      "pwiLifetime",
+      "stage",
+      "newWork",
+      "outputs",
+      "callForContributions",
+      "infoDocs",
+      "projectEditors",
+      "liaisonReps",
+      "liaisonDocs",
+      "adminAndClosing",
+    ])
+    expect(initialPayload.resolutionChecklist.find((c) => c.key === "nextInterim")?.status).toBe("missing")
+    expect(initialPayload.resolutionChecklist.find((c) => c.key === "pwiLifetime")?.status).toBe("missing")
+    expect(initialPayload.resolutionChecklist.find((c) => c.key === "callForContributions")?.status).toBe("auto")
+    expect(initialPayload.resolutionChecklist.find((c) => c.key === "projectEditors")?.status).toBe("auto")
+    expect(initialPayload.resolutionChecklist.find((c) => c.key === "liaisonReps")?.status).toBe("auto")
+
+    updateMeetingDecision(m.id, "nextInterim", "Venue: Seoul / Date: 2027-07-01")
+    const pwi = getMeetingWorkItemsOverview(m.id).items.find((i) => i.shortId === "PWI 11111")!
+    updateMeetingWorkItem(m.id, pwi.id, { decisionNote: "수명 연장 (차기 SC 6 총회까지 PWI 수명 연장)" })
+
+    const updatedPayload = buildHermesWorkItemsPayload(m.id) as {
+      resolutionChecklist: Array<{ key: string; status: string }>
+    }
+    expect(updatedPayload.resolutionChecklist.find((c) => c.key === "nextInterim")?.status).toBe("filled")
+    expect(updatedPayload.resolutionChecklist.find((c) => c.key === "pwiLifetime")?.status).toBe("filled")
+
+    const agMeeting = createMeeting({ ...TEST_MEETING, group: "AG 6", groupType: "AG" })
+    const agChecklist = computeResolutionChecklist({ meeting: agMeeting })
+    expect(agChecklist.map((c) => c.key)).toEqual([
+      "newWork",
+      "outputs",
+      "infoDocs",
+      "liaisonReps",
+      "liaisonDocs",
+      "adminAndClosing",
+    ])
+    expect(agChecklist.find((c) => c.key === "adminAndClosing")?.status).toBe("missing")
   })
 })
