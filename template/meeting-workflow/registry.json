@@ -119,12 +119,13 @@
       },
       "transforms": [
         "Extend the Draft Agenda item tables with a Contributions row immediately after each joint/active/PWI base-document row.",
-        "Annex A holds Zoom access and Annex B the time plan, same layout as the Draft (Date | Session | Group | Items, no times, Date merged vertically after rendering).",
+        "Annex A holds Zoom access and Annex B the time plan (Date | Session | Group | Items | Notes): Session shows the slot time (e.g. 09:00–10:30), Items only the assigned agenda items, Notes the slot's extra agenda/memo; Date merged vertically after rendering.",
+        "General issues / previous results doc_no descriptions: write without brackets (the template adds [ ]).",
         "Section 4 General issues: bullet list {{#general_issues}} \"[doc_no] title\" (e.g. [SC 6/N1234] ..., [WG 7/N612] ...) below the voting summary.",
         "Section 5: fixed [TBD] bullets replaced by {{#previous_results}} \"[doc_no] title\" bullets."
       ],
-      "description": "Final Agenda: Draft Agenda layout plus a Contributions row directly after each item's Latest N-Doc, containing current-meeting contribution numbers and titles. Section 4 lists registered general documents (not tied to a project, liaison or new proposal) as \"[SC 6/Nxxxx] title\" or \"[WG 7/Nxxx] title\" bullets. Annex A has Zoom details and Annex B the time plan (Date, Session, Group, Items).",
-      "sha256": "3a961370e5e7c2bcf75b08ca31b6cdef963ee267c4334dead43322acc11bb563",
+      "description": "Final Agenda: Draft Agenda layout plus a Contributions row directly after each item's Latest N-Doc, containing current-meeting contribution numbers and titles. Section 4 lists registered general documents (not tied to a project, liaison or new proposal) as \"[SC 6/Nxxxx] title\" or \"[WG 7/Nxxx] title\" bullets. Annex A has Zoom details and Annex B the time plan (Date, Session time, Group, Items, Notes).",
+      "sha256": "203272fe6c8048dd504de08519ef19c06776313ecdac09fc861e01ce44647398",
       "placeholders": [
         "group_id",
         "doc_number",

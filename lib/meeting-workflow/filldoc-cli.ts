@@ -3,7 +3,7 @@ import { writeFileSync } from "node:fs"
 import path from "node:path"
 import { promisify } from "node:util"
 
-import { highlightMarkedSpans, linkifyDocNumbers, linkifyStyledRuns, type DocLinkEntry } from "./docx-links.ts"
+import { collapseDoubleBrackets, highlightMarkedSpans, linkifyDocNumbers, linkifyStyledRuns, type DocLinkEntry } from "./docx-links.ts"
 import { mergeRepeatedColumn } from "./docx-merge.ts"
 
 /** 이 저장소의 filldoc CLI 호출(템플릿 교체 검사, 테스트용 렌더). 문서 작성 자체는 Hermes가 filldoc 스킬로 한다. */
@@ -31,12 +31,12 @@ export async function renderTemplate(repoRoot: string, template: string, data: u
   await filldoc(repoRoot, "render-doc", ["--template", template, "--data", dataFile, "--output", output])
 }
 
-/** 등록 전 후처리: 하이퍼링크 스타일·문서번호 링크 → 실제 링크, 시간표 Date 열 세로 병합(registry 옵션). */
+/** 등록 전 후처리: 이중 대괄호([[N1]]) 정리, 하이퍼링크 스타일·문서번호 링크 → 실제 링크, 시간표 Date 열 세로 병합(registry 옵션). */
 export function finalizeDocx(
   bytes: Uint8Array,
   opts: { linkifyStyle?: string; mergeColumnHeader?: string; docLinks?: DocLinkEntry[] },
 ): Uint8Array {
-  let out = bytes
+  let out = new Uint8Array(collapseDoubleBrackets(bytes).docx)
   if (opts.linkifyStyle) out = new Uint8Array(linkifyStyledRuns(out, opts.linkifyStyle).docx)
   out = new Uint8Array(highlightMarkedSpans(out).docx)
   if (opts.docLinks?.length) out = new Uint8Array(linkifyDocNumbers(out, opts.docLinks).docx)

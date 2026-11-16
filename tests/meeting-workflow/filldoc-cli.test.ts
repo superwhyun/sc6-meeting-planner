@@ -37,9 +37,9 @@ describe("agenda templates rendered with the filldoc CLI", { timeout: 30_000 }, 
       Object.assign(data, {
         draft_stage: "Final", time_plan_title: "Time Plan", remote_participation: "Zoom: https://zoom.example.invalid/annex-check",
         time_plan: [
-          { date: "2027-06-07 (Mon)", session: "AM 1", group: "WG 7", items: "8.1.1 Project discussion" },
-          { date: "2027-06-07 (Mon)", session: "AM 2", group: "WG 1 & WG 7 Joint meeting", items: "Review of TEST\nReview contributions" },
-          { date: "2027-06-08 (Tue)", session: "AM 1", group: "WG 7", items: "Review output" },
+          { date: "2027-06-07 (Mon)", session: "09:00–10:30", group: "WG 7", items: "8.1.1 Project discussion", notes: "Opening" },
+          { date: "2027-06-07 (Mon)", session: "10:45–12:00", group: "WG 1 & WG 7 Joint meeting", items: "Review of TEST\nReview contributions", notes: "" },
+          { date: "2027-06-08 (Tue)", session: "09:00–10:30", group: "WG 7", items: "Review output", notes: "Review Outputs" },
         ],
       })
     })
@@ -51,8 +51,8 @@ describe("agenda templates rendered with the filldoc CLI", { timeout: 30_000 }, 
     }
     const text = docxText(bytes).join("\n")
     expect(text.indexOf("zoom.example.invalid/annex-check")).toBeGreaterThan(text.indexOf("Annex A."))
-    const plan = rows.slice(rows.findIndex((r) => r.startsWith("Date Session Group Items")))
-    expect(plan.slice(0, 4)).toEqual(["Date Session Group Items", "2027-06-07 (Mon) AM 1 WG 7 8.1.1 Project discussion", "AM 2 WG 1 &amp; WG 7 Joint meeting Review of TEST Review contributions", "2027-06-08 (Tue) AM 1 WG 7 Review output"])
+    const plan = rows.slice(rows.findIndex((r) => r.startsWith("Date Session Group Items Notes")))
+    expect(plan.slice(0, 4)).toEqual(["Date Session Group Items Notes", "2027-06-07 (Mon) 09:00–10:30 WG 7 8.1.1 Project discussion Opening", "10:45–12:00 WG 1 &amp; WG 7 Joint meeting Review of TEST Review contributions", "2027-06-08 (Tue) 09:00–10:30 WG 7 Review output Review Outputs"])
     const xml = new PizZip(bytes).file("word/document.xml")!.asText()
     expect(xml.slice(xml.lastIndexOf("<w:tbl>")).match(/<w:vMerge w:val="restart"\/>/g)).toHaveLength(1)
   })

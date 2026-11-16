@@ -561,3 +561,44 @@ export function highlightMarkedSpans(docx: Uint8Array): { docx: Uint8Array; high
   return { docx: zip.generate({ type: "uint8array", compression: "DEFLATE" }), highlighted }
 }
 
+
+const W_T_RE = /(<w:t(?:\s[^>]*)?>)([^<]*)(<\/w:t>)/g
+const DOUBLE_BRACKET_RE = /\[\[([^[\]\n]{1,200})\]\]/g
+
+/**
+ * 템플릿이 "[{{doc_no}}]"처럼 대괄호를 붙이는데 데이터에도 "[SC 6/N123]"이 들어가
+ * "[[SC 6/N123]]"이 된 경우 한 겹을 지운다. 텍스트가 여러 run에 나뉘어 있어도 서식은 그대로 둔다.
+ */
+export function collapseDoubleBrackets(docx: Uint8Array): { docx: Uint8Array; fixed: string[] } {
+  const zip = new PizZip(docx)
+  const xml = zip.file("word/document.xml")?.asText()
+  if (!xml || !xml.includes("[")) return { docx, fixed: [] }
+  const fixed: string[] = []
+  const out = xml.replace(/<w:p[ >][\s\S]*?<\/w:p>/g, (p) => {
+    if (!p.includes("[")) return p
+    const nodes = Array.from(p.matchAll(W_T_RE), (m) => ({ index: m.index ?? 0, raw: m[0], open: m[1], text: unescapeXml(m[2]), close: m[3] }))
+    const full = nodes.map((n) => n.text).join("")
+    const drop = new Set<number>()
+    for (const m of full.matchAll(DOUBLE_BRACKET_RE)) {
+      const at = m.index ?? 0
+      drop.add(at)
+      drop.add(at + m[0].length - 1)
+      fixed.push(m[1])
+    }
+    if (drop.size === 0) return p
+    let pos = 0
+    let result = ""
+    let last = 0
+    for (const n of nodes) {
+      let kept = ""
+      for (let i = 0; i < n.text.length; i++) if (!drop.has(pos + i)) kept += n.text[i]
+      pos += n.text.length
+      result += p.slice(last, n.index) + n.open + escapeXml(kept) + n.close
+      last = n.index + n.raw.length
+    }
+    return result + p.slice(last)
+  })
+  if (fixed.length === 0) return { docx, fixed }
+  zip.file("word/document.xml", out)
+  return { docx: zip.generate({ type: "uint8array", compression: "DEFLATE" }), fixed }
+}

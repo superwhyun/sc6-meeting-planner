@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest"
 
 import { POST as agendaSyncPost } from "../../app/api/meetings/[meetingId]/agenda-sync/route.ts"
 import { POST as inputsPost } from "../../app/api/meetings/[meetingId]/inputs/route.ts"
-import { extractCsvAgendaItems, extractCsvDocLinks, highlightMarkedSpans, linkifyDocNumbers } from "../../lib/meeting-workflow/docx-links.ts"
+import { collapseDoubleBrackets, extractCsvAgendaItems, extractCsvDocLinks, highlightMarkedSpans, linkifyDocNumbers } from "../../lib/meeting-workflow/docx-links.ts"
 import { finalizeDocx } from "../../lib/meeting-workflow/filldoc-cli.ts"
 import { buildInstructions, TASK_PROMPTS } from "../../lib/meeting-workflow/agent/prompt.ts"
 import { createMeeting, getMeeting } from "../../lib/meeting-workflow/service.ts"
@@ -390,5 +390,30 @@ describe("highlightMarkedSpans & no-question highlight prompts", () => {
     const linkPart = docXml.match(/<w:hyperlink r:id="rId1">[\s\S]*?<\/w:hyperlink>/)?.[0] ?? ""
     expect(linkPart).not.toContain("<w:highlight")
     expect(docXml).not.toMatch(/Next week[\s\S]*<w:highlight[\s\S]*Next week/)
+  })
+})
+
+describe("collapseDoubleBrackets", () => {
+  const docx = (body: string) => {
+    const zip = new PizZip()
+    zip.file("word/document.xml", `<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>${body}</w:body></w:document>`)
+    return new Uint8Array(zip.generate({ type: "uint8array" }))
+  }
+  const texts = (bytes: Uint8Array) => Array.from(new PizZip(bytes).file("word/document.xml")!.asText().matchAll(/<w:p[ >][\s\S]*?<\/w:p>/g), (m) => Array.from(m[0].matchAll(/<w:t[^>]*>([^<]*)<\/w:t>/g), (t) => t[1]).join(""))
+
+  it("removes one layer of brackets around a doc number even when split across runs, keeping formatting", () => {
+    const input = docx(
+      '<w:p><w:r><w:t>[</w:t></w:r><w:r><w:rPr><w:b/></w:rPr><w:t>[SC 6/N18823]</w:t></w:r><w:r><w:t>]</w:t></w:r><w:r><w:t xml:space="preserve"> PWI study report template</w:t></w:r></w:p>' +
+      '<w:p><w:r><w:t>[WG 7/N617] First draft agenda &amp; notes</w:t></w:r></w:p>',
+    )
+    const r = collapseDoubleBrackets(input)
+    expect(r.fixed).toEqual(["SC 6/N18823"])
+    expect(texts(r.docx)).toEqual(["[SC 6/N18823] PWI study report template", "[WG 7/N617] First draft agenda &amp; notes"])
+    expect(new PizZip(r.docx).file("word/document.xml")!.asText()).toContain("<w:b/></w:rPr><w:t>[SC 6/N18823]</w:t>")
+  })
+
+  it("leaves documents without double brackets untouched", () => {
+    const input = docx('<w:p><w:r><w:t>[WG 7/N617] Title</w:t></w:r></w:p>')
+    expect(collapseDoubleBrackets(input).docx).toBe(input)
   })
 })

@@ -27,6 +27,8 @@ const LIST_SLOTS: Array<{ key: ListSlot; label: string; hint: string }> = [
   { key: "wgListId", label: "1. WG 문서 목록 (CSV)", hint: "목록의 모든 문서가 어젠다에 반영됩니다." },
   { key: "scListId", label: "2. SC 문서 목록 (CSV)", hint: "4·5·6절에 해당하는 문서만 반영됩니다." },
 ]
+/** 올린 목록 파일 표시(note). 삭제하거나 새로 올리기 전까지 다시 열어도 이 파일을 계속 쓴다. */
+const LIST_NOTES: Record<ListSlot, string> = { wgListId: "final-agenda:wg-list", scListId: "final-agenda:sc-list" }
 const defaultDraft = (task: AgentTask, groupType: GroupType = "WG"): Draft => ({ prompt: taskPromptFor(task, groupType), inputIds: [] })
 const ACTIVE = ["queued", "running"]
 /** 첨부 파일 없이 앱 데이터만으로 만드는 단계 (Minutes·Recommendations·Resolutions는 Meeting Minutes 체크리스트와 이전 문서를 자동으로 사용) */
@@ -166,6 +168,7 @@ export function HermesWorkspace({
     try {
       const form = new FormData()
       form.append("files", file)
+      form.append("note", LIST_NOTES[slot])
       const res = await api<{ inputs: MeetingInput[]; meeting?: Meeting }>(`/api/meetings/${meetingId}/inputs`, { form })
       if (!res.ok) { setMessage(res.error); return }
       if (res.body.meeting) onMeetingChange?.(res.body.meeting)
@@ -198,13 +201,13 @@ export function HermesWorkspace({
         json: {
           task,
           instruction: draft.prompt,
-          inputIds: noAttach ? [] : task === "final_agenda" && groupType === "WG" ? [draft.wgListId, draft.scListId] : draft.inputIds.filter((id) => data?.inputs.some((f) => f.id === id)),
+          inputIds: noAttach ? [] : task === "final_agenda" && groupType === "WG" ? [listIdFor("wgListId"), listIdFor("scListId")] : draft.inputIds.filter((id) => data?.inputs.some((f) => f.id === id)),
           parentJobId: draft.parentJobId,
         },
       })
       if (res.ok) {
         setMessage(res.body.deduplicated ? "진행 중인 같은 요청을 표시합니다." : "Hermes에 요청했습니다.")
-        edit({ parentJobId: undefined, inputIds: [], wgListId: undefined, scListId: undefined })
+        edit({ parentJobId: undefined, inputIds: [] })
         await load()
       } else setMessage(res.error)
     } finally { setBusy(false) }
@@ -225,7 +228,10 @@ export function HermesWorkspace({
   const promptCollapsible = COLLAPSED_PROMPT_TASKS.includes(task)
   const promptVisible = !promptCollapsible || !!promptOpen[task] || !!draft.parentJobId
   const listFile = (id?: string) => (id ? data?.inputs.find((f) => f.id === id) : undefined)
-  const listsMissing = task === "final_agenda" && groupType === "WG" && (!listFile(draft.wgListId) || !listFile(draft.scListId))
+  /** 이번에 고른 목록 파일, 없으면 그 칸으로 마지막에 올린 파일(새로고침해도 유지). */
+  const listIdFor = (slot: ListSlot) => listFile(draft[slot])?.id
+    ?? data?.inputs.filter((f) => f.note === LIST_NOTES[slot]).sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0]?.id
+  const listsMissing = task === "final_agenda" && groupType === "WG" && (!listIdFor("wgListId") || !listIdFor("scListId"))
   const attachedFiles = (data?.inputs ?? []).filter((f) => draft.inputIds.includes(f.id))
   const resolutionsSrcTask = groupType === "WG" ? "draft_recommendations" : "meeting_minutes"
   const resolutionsSrcLabel = groupType === "WG" ? "Recommendations" : "Meeting Minutes"
@@ -317,7 +323,7 @@ export function HermesWorkspace({
         {task === "final_agenda" && groupType === "WG" ? (
           <div className="grid gap-3 sm:grid-cols-2" data-testid="final-agenda-lists">
             {LIST_SLOTS.map((slot) => {
-              const file = listFile(draft[slot.key])
+              const file = listFile(listIdFor(slot.key))
               return (
                 <div key={slot.key} className="space-y-2 rounded-lg border p-3">
                   <Label htmlFor={`list-${slot.key}`}>{slot.label} <span className="text-red-600">*</span></Label>
@@ -325,7 +331,7 @@ export function HermesWorkspace({
                   {file ? (
                     <div className="flex items-center gap-2 text-sm">
                       <a href={`/api/meetings/${meetingId}/inputs/${file.id}/download`} className="min-w-0 break-all underline">{file.originalName}</a>
-                      <Button type="button" variant="ghost" size="icon" className="ml-auto h-7 w-7 shrink-0 text-muted-foreground hover:text-red-600" aria-label={`${slot.label} 선택 해제`} disabled={busy} onClick={() => edit({ [slot.key]: undefined })}><Trash2 className="h-4 w-4" aria-hidden="true" /></Button>
+                      <Button type="button" variant="ghost" size="icon" className="ml-auto h-7 w-7 shrink-0 text-muted-foreground hover:text-red-600" aria-label={`${slot.label} 파일 삭제`} title="파일 삭제" disabled={busy} onClick={() => void remove("inputs", file.id, file.originalName)}><Trash2 className="h-4 w-4" aria-hidden="true" /></Button>
                     </div>
                   ) : <p className="text-sm text-amber-700">아직 올리지 않았습니다.</p>}
                   <Input id={`list-${slot.key}`} aria-label={slot.label} type="file" accept=".csv,text/csv" disabled={busy} onChange={(e) => { const f = e.currentTarget.files?.[0]; e.currentTarget.value = ""; void uploadList(slot.key, f) }} />
