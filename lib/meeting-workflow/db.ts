@@ -214,6 +214,10 @@ const MIGRATIONS: string[] = [
     PRIMARY KEY (group_key, row_order)
   );
   `,
+  // 기고서 수동 번호: 이미 다른 경로로 번호를 받은 기고서. 자동 번호는 이 번호를 건너뛴다.
+  `
+  ALTER TABLE meeting_contributions ADD COLUMN manual_no INTEGER;
+  `,
 ]
 
 const cache = globalThis as unknown as { __meetingWorkflowDb?: Map<string, Db> }

@@ -69,6 +69,38 @@ describe("Input Contribution", () => {
     expect((await post(m.id, { kind: "output", title: "Output slides" }, "slides.pptx", pptxBytes)).status).toBe(400)
   })
 
+  it("lets a contribution keep a number it already received, and auto numbering skips it", async () => {
+    const m = createMeeting(TEST_MEETING)
+    updateMeeting(m.id, { contributionStartNo: "N590" }, m.version)
+    for (const t of ["A", "B", "C", "D"]) expect((await post(m.id, { title: t }, `${t}.txt`)).status).toBe(201)
+    const list = async () => (await (await listRoute(req(`/api/meetings/${m.id}/contributions`), ctx({ meetingId: m.id }))).json()).contributions as Array<{ id: string; title: string; number: string; manualNumber: boolean }>
+    const put = (id: string, body: Record<string, unknown>) => putRoute(req(`/api/meetings/${m.id}/contributions/${id}`, { method: "PUT", body }), ctx({ meetingId: m.id, contributionId: id }))
+    const byTitle = async () => Object.fromEntries((await list()).map((c) => [c.title, c.number]))
+    expect(await byTitle()).toEqual({ A: "N590", B: "N591", C: "N592", D: "N593" })
+    const d = (await list()).find((c) => c.title === "D")!
+    expect((await put(d.id, { manualNumber: "n591" })).status).toBe(200)
+    expect(await byTitle()).toEqual({ A: "N590", B: "N592", C: "N593", D: "N591" })
+    expect((await list()).find((c) => c.title === "D")!.manualNumber).toBe(true)
+    const a = (await list()).find((c) => c.title === "A")!
+    expect((await put(a.id, { manualNumber: "N591" })).status).toBe(400) // already manually assigned to D
+    expect((await put(a.id, { manualNumber: "abc" })).status).toBe(400)
+    // decision note updates must not touch the manual number
+    expect((await put(d.id, { decisionNote: "noted" })).status).toBe(200)
+    expect((await byTitle()).D).toBe("N591")
+    // lock keeps the manual number; late submissions continue after the largest number
+    expect((await lockRoute(req(`/api/meetings/${m.id}/contributions/lock`, { method: "POST", body: { locked: true } }), ctx({ meetingId: m.id }))).status).toBe(200)
+    expect((await post(m.id, { title: "E" }, "E.txt")).status).toBe(201)
+    expect(await byTitle()).toEqual({ A: "N590", B: "N592", C: "N593", D: "N591", E: "N594" })
+    expect((await put(a.id, { manualNumber: "N594" })).status).toBe(400) // used by E while locked
+    expect((await put(a.id, { manualNumber: "N600" })).status).toBe(200)
+    expect((await post(m.id, { title: "F" }, "F.txt")).status).toBe(201)
+    expect((await byTitle()).F).toBe("N601")
+    // clearing returns D to automatic numbering once unlocked
+    expect((await lockRoute(req(`/api/meetings/${m.id}/contributions/lock`, { method: "POST", body: { locked: false } }), ctx({ meetingId: m.id }))).status).toBe(200)
+    expect((await put(d.id, { manualNumber: "" })).status).toBe(200)
+    expect((await list()).find((c) => c.title === "D")!.manualNumber).toBe(false)
+  })
+
   it("accepts contribution files larger than 10MB (up to 50MB)", async () => {
     const m = createMeeting(TEST_MEETING)
     expect((await post(m.id, { title: "Big" }, "big.txt", "a".repeat(11 * 1024 * 1024))).status).toBe(201)

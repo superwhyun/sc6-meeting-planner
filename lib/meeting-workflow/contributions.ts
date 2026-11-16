@@ -33,6 +33,8 @@ export type Contribution = {
   createdAt: string
   /** 올린 순서대로 붙는 문서 번호(예: "N590"). 시작 번호가 없으면 null */
   number: string | null
+  /** 사용자가 직접 지정한 번호면 true (자동 번호는 이 번호를 건너뛴다) */
+  manualNumber: boolean
 }
 
 type Row = Record<string, unknown>
@@ -52,6 +54,7 @@ const rowTo = (r: Row): Contribution => ({
   fileName: String(r.original_name ?? ""),
   createdAt: String(r.created_at),
   number: null,
+  manualNumber: r.manual_no != null,
 })
 
 const startNumber = (raw: string | undefined) => { const m = (raw ?? "").match(/(\d+)/); return m ? Number(m[1]) : null }
@@ -162,6 +165,7 @@ export function computeOutputAllocation(meetingId: string): {
 /**
  * 기고서/결과문서 목록(화면 순서): Work Item 순서(시트 순) → 그 안에서 올린 순서, 그다음 그 밖의 문서(올린 순서).
  * 번호: 고정 전에는 화면 순서대로 시작 번호부터 매기고, 고정 후에는 저장된 번호(늦게 낸 것은 마지막 번호 + 1)를 쓴다.
+ * 수동 번호(manual_no)가 있는 기고서는 그 번호를 쓰고, 자동 번호는 수동 번호들을 건너뛴다.
  */
 export function listContributions(meetingId: string, kind: ContributionKind = "input"): Contribution[] {
   if (kind === "output") {
@@ -180,9 +184,46 @@ export function listContributions(meetingId: string, kind: ContributionKind = "i
   const rank = (r: Row) => (r.work_item_id ? (order.get(String(r.work_item_id)) ?? order.size) : order.size + 1)
   const sorted = rows.map((r, i) => ({ r, i })).sort((a, b) => rank(a.r) - rank(b.r) || a.i - b.i).map((x) => x.r)
   if (locked) {
-    return sorted.map((r) => ({ ...rowTo(r), number: r.fixed_no == null ? null : `N${Number(r.fixed_no)}` }))
+    return sorted.map((r) => {
+      const n = r.manual_no ?? r.fixed_no
+      return { ...rowTo(r), number: n == null ? null : `N${Number(n)}` }
+    })
   }
-  return sorted.map((r, i) => ({ ...rowTo(r), number: start === null ? null : `N${start + i}` }))
+  const manual = new Set(sorted.filter((r) => r.manual_no != null).map((r) => Number(r.manual_no)))
+  let next = start
+  return sorted.map((r) => {
+    if (r.manual_no != null) return { ...rowTo(r), number: `N${Number(r.manual_no)}` }
+    if (next === null) return rowTo(r)
+    while (manual.has(next)) next++
+    return { ...rowTo(r), number: `N${next++}` }
+  })
+}
+
+/**
+ * 기고서 번호 수동 지정(예: 모아서 내기 전에 제출자가 직접 제출해 이미 번호를 받은 경우).
+ * value가 비어 있으면 수동 번호를 지우고 자동 번호로 돌아간다.
+ */
+export function setContributionManualNumber(meetingId: string, id: string, value: unknown): Contribution {
+  const meeting = getMeeting(meetingId)
+  const r = getDb().prepare("SELECT kind FROM meeting_contributions WHERE id = ? AND meeting_id = ?").get(id, meetingId) as Row | undefined
+  if (!r) throw new WorkflowError(404, "기고서를 찾을 수 없습니다")
+  if (r.kind !== "input") throw new WorkflowError(400, "기고서(Input Contribution)만 번호를 직접 지정할 수 있습니다")
+  const raw = String(value ?? "").trim()
+  let n: number | null = null
+  if (raw) {
+    const m = raw.match(/^N?\s*(\d{1,6})$/i)
+    if (!m || Number(m[1]) < 1) throw new WorkflowError(400, "문서 번호는 N593처럼 입력하세요")
+    n = Number(m[1])
+    const others = listContributions(meetingId, "input").filter((c) => c.id !== id)
+    const taken = meeting.contributionNumbersLocked ? others.find((c) => c.number === `N${n}`) : others.find((c) => c.manualNumber && c.number === `N${n}`)
+    if (taken) {
+      throw new WorkflowError(400, meeting.contributionNumbersLocked
+        ? `N${n}은(는) 이미 다른 기고서(${taken.title || taken.fileName})가 쓰고 있습니다. 번호 고정을 풀고 지정하세요.`
+        : `N${n}은(는) 이미 다른 기고서(${taken.title || taken.fileName})에 직접 지정한 번호입니다.`)
+    }
+  }
+  getDb().prepare("UPDATE meeting_contributions SET manual_no = ? WHERE id = ? AND meeting_id = ?").run(n, id, meetingId)
+  return listContributions(meetingId, "input").find((c) => c.id === id)!
 }
 
 /** 번호 고정/해제. 고정하면 지금 화면 순서의 번호를 저장하고, 이후 등록분은 마지막 번호 + 1을 받는다. */
@@ -267,8 +308,8 @@ export function addContribution(
       const next = allNums.length ? Math.max(...allNums) + 1 : (startNumber(rawStart) ?? 1)
       getDb().prepare("UPDATE meeting_contributions SET fixed_no = ? WHERE id = ?").run(next, id)
     } else {
-      // 고정 후 늦게 올린 기고서: 지금까지 가장 큰 번호 + 1 (지운 번호는 다시 쓰지 않음)
-      const max = getDb().prepare("SELECT MAX(fixed_no) AS m FROM meeting_contributions WHERE meeting_id = ? AND kind = ?").get(meetingId, kind) as Row
+      // 고정 후 늦게 올린 기고서: 지금까지 가장 큰 번호(수동 번호 포함) + 1 (지운 번호는 다시 쓰지 않음)
+      const max = getDb().prepare("SELECT MAX(COALESCE(manual_no, fixed_no)) AS m FROM meeting_contributions WHERE meeting_id = ? AND kind = ?").get(meetingId, kind) as Row
       const next = max.m == null ? (startNumber(rawStart) ?? 1) : Number(max.m) + 1
       getDb().prepare("UPDATE meeting_contributions SET fixed_no = ? WHERE id = ?").run(next, id)
     }

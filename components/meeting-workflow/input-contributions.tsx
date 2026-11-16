@@ -116,6 +116,20 @@ export function InputContributions({ meetingId, meeting, onMeetingChange, hasWor
     if (!other.title.trim()) { setErrorAt({ key: "other", text: "먼저 문서 제목을 입력하세요." }); return }
     if (await upload(file, other, "other")) setOther({ title: "", submitterName: "", submitterEmail: "" })
   }
+  async function setNumber(c: Contribution) {
+    const value = prompt(
+      `${c.title || c.fileName}\n\n이미 받은 문서 번호를 입력하세요 (예: N593).\n다른 기고서의 자동 번호는 이 번호를 건너뜁니다.\n비우고 확인하면 자동 번호로 돌아갑니다.`,
+      c.manualNumber ? (c.number ?? "") : "",
+    )
+    if (value === null) return
+    setBusy(true)
+    try {
+      const res = await api(`/api/meetings/${meetingId}/contributions/${c.id}`, { method: "PUT", json: { manualNumber: value.trim() } })
+      if (!res.ok) { alert(res.error); return }
+      setMessage(value.trim() ? `${c.title || c.fileName}: 번호를 ${value.trim().toUpperCase().replace(/^N?\s*/, "N")}(으)로 지정했습니다.` : `${c.title || c.fileName}: 자동 번호로 되돌렸습니다.`)
+      await load()
+    } finally { setBusy(false) }
+  }
   async function remove(c: Contribution) {
     if (!confirm(`${c.title || c.fileName}\n\n이 기고서를 삭제할까요?`)) return
     setBusy(true)
@@ -133,7 +147,13 @@ export function InputContributions({ meetingId, meeting, onMeetingChange, hasWor
   const nums = numbered.map((c) => Number(c.number!.slice(1)))
   const locked = !!meeting?.contributionNumbersLocked
   const errorFor = (key: string) => errorAt?.key === key ? <p role="alert" className="text-sm text-red-600">{errorAt.text}</p> : null
-  const numberBadge = (c: Contribution) => <span className="w-16 shrink-0 text-lg font-bold tabular-nums text-blue-700 dark:text-blue-300">{c.number ?? "—"}</span>
+  const numberBadge = (c: Contribution) => (
+    <button type="button" disabled={busy} onClick={() => void setNumber(c)} title={c.manualNumber ? "직접 지정한 번호 (눌러서 변경·해제)" : "눌러서 이미 받은 번호를 직접 지정"} aria-label={`${c.fileName} 번호 ${c.number ?? "없음"}${c.manualNumber ? " (직접 지정)" : ""} — 번호 지정`}
+      className="flex w-16 shrink-0 flex-col items-start rounded text-left hover:bg-blue-50 disabled:opacity-60 dark:hover:bg-blue-950/30">
+      <span className="text-lg font-bold tabular-nums text-blue-700 dark:text-blue-300">{c.number ?? "—"}</span>
+      {c.manualNumber ? <span className="text-[10px] leading-none text-amber-700 dark:text-amber-300">직접 지정</span> : null}
+    </button>
+  )
   const fileLink = (c: Contribution) => <a href={`/api/meetings/${meetingId}/inputs/${c.inputId}/download`} className="min-w-0 break-all underline">{c.fileName}</a>
   const del = (c: Contribution) => <Button type="button" variant="ghost" size="icon" className="h-7 w-7 shrink-0 text-muted-foreground hover:text-red-600" aria-label={`${c.fileName} 삭제`} disabled={busy} onClick={() => void remove(c)}><Trash2 className="h-4 w-4" aria-hidden="true" /></Button>
 
@@ -151,6 +171,7 @@ export function InputContributions({ meetingId, meeting, onMeetingChange, hasWor
         <p className="min-w-0 flex-1 text-sm text-muted-foreground">
           {numbered.length ? `N${Math.min(...nums)} ~ N${Math.max(...nums)} (${numbered.length}건)` : ""}
           {locked ? " · 고정됨: 이후 등록분은 마지막 번호 다음 번호를 받습니다." : contributions.length && !numbered.length ? "시작 번호를 입력하면 화면 순서대로 번호가 붙습니다." : !contributions.length ? "화면 순서(Work Item 순서, 그다음 그 밖의 문서)대로 시작 번호부터 1씩 증가하는 번호가 붙습니다." : " · 화면 순서대로 번호가 붙습니다(추가·삭제 시 다시 매김)."}
+          {contributions.length ? " 이미 번호를 받은 기고서는 번호를 눌러 직접 지정하세요(자동 번호는 그 번호를 건너뜁니다)." : ""}
         </p>
         {numbered.length && numbered.length === contributions.length
           ? <Button asChild variant="outline"><a href={`/api/meetings/${meetingId}/contributions/download`} download><Download className="mr-1 h-4 w-4" aria-hidden="true" />전체 다운로드 (ZIP)</a></Button>
