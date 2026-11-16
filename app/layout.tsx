@@ -5,8 +5,8 @@ import { Toaster } from "@/components/ui/toaster"
 import "./globals.css"
 
 export const metadata: Metadata = {
-  title: "DocFiller AI - Document Automation Tool",
-  description: "Automatically fill DOCX templates with AI-powered content generation",
+  title: "ISO/IEC JTC 1/SC 6 Meeting Planner",
+  description: "Meeting workflow and document automation for ISO/IEC JTC 1/SC 6 WG 7",
   generator: "v0.app",
   icons: {
     icon: [
