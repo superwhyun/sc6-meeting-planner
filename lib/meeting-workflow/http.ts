@@ -7,7 +7,9 @@ import { UnsafePathError } from "./storage.ts"
 /**
  * 기본은 로컬 전용. 사용자 승인된 무로그인 Tailscale 배포 시
  * MEETING_WORKFLOW_TAILNET_IP에 정확한 Tailscale IPv4 하나를 지정하고
- * 서버도 그 IP에만 bind한다. Host allowlist는 인증이나 ACL을 대신하지 않는다.
+ * 서버도 그 IP에만 bind한다. 사용자가 승인한 경우 MEETING_WORKFLOW_LAN_IP에
+ * 이 서버의 사설 LAN IPv4 하나(10/8, 172.16/12, 192.168/16)를 추가로 지정할 수 있다
+ * (같은 LAN의 누구나 로그인 없이 접근 가능). Host allowlist는 인증이나 ACL을 대신하지 않는다.
  * Origin 일치와 cross-site 요청 거부는 유지한다.
  */
 const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]", "::1"])
@@ -16,10 +18,16 @@ export function hostAllowed(host: string | null): boolean {
   if (!host) return false
   const hostname = host.startsWith("[") ? host.slice(0, host.indexOf("]") + 1) : host.split(":")[0]
   if (LOCAL_HOSTS.has(hostname.toLowerCase())) return true
-  const tailnetIP = process.env.MEETING_WORKFLOW_TAILNET_IP
-  if (!tailnetIP || !/^100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}$/.test(tailnetIP)) return false
-  if (tailnetIP.split(".").some((part) => Number(part) > 255)) return false
-  return hostname === tailnetIP
+  const tailnetIP = configuredIP(process.env.MEETING_WORKFLOW_TAILNET_IP, /^100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}$/)
+  const lanIP = configuredIP(process.env.MEETING_WORKFLOW_LAN_IP, /^(?:10\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])|192\.168)\.\d{1,3}\.\d{1,3}$/)
+  return (!!tailnetIP && hostname === tailnetIP) || (!!lanIP && hostname === lanIP)
+}
+
+/** 환경변수의 IPv4가 허용 대역 형식이고 각 자리가 255 이하일 때만 사용한다. */
+function configuredIP(value: string | undefined, range: RegExp): string | null {
+  if (!value || !range.test(value)) return null
+  if (value.split(".").some((part) => Number(part) > 255)) return null
+  return value
 }
 
 export function guardRequest(req: Request): NextResponse | null {
