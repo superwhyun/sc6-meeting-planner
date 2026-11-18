@@ -1,12 +1,35 @@
-import type { AgentJob, JobStatus } from "./jobs.ts"
-import type { JobProgress } from "./progress.ts"
+import { ResumeEntrySchema } from "@ag-ui/core/schemas"
+import { z } from "zod"
 
-type Clarification = {
-  id: string
-  reason: "input_required"
-  message: string
-  responseSchema: { type: "string"; minLength: number; maxLength: number }
-}
+import type { AgentJob } from "./jobs.ts"
+
+const clarificationSchema = z.object({
+  id: z.string().min(1),
+  reason: z.literal("input_required"),
+  message: z.string().min(1),
+  responseSchema: z.object({ type: z.literal("string"), minLength: z.number(), maxLength: z.number() }),
+})
+const singleResumeSchema = ResumeEntrySchema.array().length(1)
+
+export const jobSnapshotSchema = z.object({
+  jobId: z.string().uuid(),
+  status: z.enum(["queued", "running", "succeeded", "needs_clarification", "failed", "cancelled", "interrupted", "unknown_execution"]),
+  startedAt: z.string().nullable(),
+  progress: z.object({
+    steps: z.array(z.object({
+      key: z.enum(["queued", "submitted", "writing", "render", "done"]),
+      label: z.string(),
+      state: z.enum(["done", "active", "pending", "failed", "question"]),
+    })).nonempty(),
+    current: z.string(),
+    lastActivityAt: z.string().nullable(),
+    outputs: z.array(z.string()),
+  }),
+  clarification: clarificationSchema.nullable(),
+})
+
+type Clarification = z.infer<typeof clarificationSchema>
+export type JobSnapshot = z.infer<typeof jobSnapshotSchema>
 
 export function clarificationFor(job: Pick<AgentJob, "id" | "status" | "result">): Clarification | null {
   if (job.status !== "needs_clarification") return null
@@ -21,27 +44,11 @@ export function clarificationFor(job: Pick<AgentJob, "id" | "status" | "result">
   }
 }
 
-export type JobSnapshot = {
-  jobId: string
-  status: JobStatus
-  startedAt: string | null
-  progress: JobProgress
-  clarification: Clarification | null
-}
-
-type RunIds = { threadId: string; runId: string }
-
-export type JobStreamEvent =
-  | ({ type: "RUN_STARTED"; parentRunId?: string } & RunIds)
-  | { type: "STATE_SNAPSHOT"; snapshot: JobSnapshot }
-  | { type: "MESSAGES_SNAPSHOT"; messages: Array<{ id: string; role: "user" | "assistant"; content: string }> }
-  | ({ type: "RUN_FINISHED"; outcome: { type: "success" } | { type: "interrupt"; interrupts: [Clarification] } } & RunIds)
-  | { type: "RUN_ERROR"; message: string; code: string }
-
 export function clarificationAnswer(job: AgentJob, resume: unknown): string | null {
   const question = clarificationFor(job)
-  if (!question || !Array.isArray(resume) || resume.length !== 1) return null
-  const [entry] = resume
-  if (entry?.interruptId !== question.id || entry.status !== "resolved" || typeof entry.payload !== "string") return null
+  const parsed = singleResumeSchema.safeParse(resume)
+  if (!question || !parsed.success) return null
+  const [entry] = parsed.data
+  if (entry.interruptId !== question.id || entry.status !== "resolved" || typeof entry.payload !== "string") return null
   return entry.payload.trim() || null
 }

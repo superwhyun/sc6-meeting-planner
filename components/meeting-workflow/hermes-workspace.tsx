@@ -2,11 +2,14 @@
 
 import { useCallback, useEffect, useRef, useState } from "react"
 
+import { EventType } from "@ag-ui/core"
+import { EventSchemas } from "@ag-ui/core/schemas"
+
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Textarea } from "@/components/ui/textarea"
-import { clarificationFor, type JobSnapshot, type JobStreamEvent } from "@/lib/meeting-workflow/agent/ag-ui"
+import { clarificationFor, jobSnapshotSchema, type JobSnapshot } from "@/lib/meeting-workflow/agent/ag-ui"
 import type { AgentArtifact, AgentJob, MeetingInput } from "@/lib/meeting-workflow/agent/jobs"
 import type { JobProgress } from "@/lib/meeting-workflow/agent/progress"
 import { AGENT_TASKS, AGENT_TASK_LABELS, NON_WG_HIDDEN_TASKS, taskPromptFor, type AgentTask } from "@/lib/meeting-workflow/agent/prompt"
@@ -126,10 +129,20 @@ export function HermesWorkspace({
       refresh()
     }
     events.onmessage = ({ data }) => {
-      const event = JSON.parse(data) as JobStreamEvent
-      if (event.type === "STATE_SNAPSHOT" && event.snapshot.jobId === pendingJobId) setSnapshot(event.snapshot)
-      if (event.type === "RUN_ERROR" && event.code === "stream_error") fallback()
-      else if (event.type === "RUN_FINISHED" || event.type === "RUN_ERROR") refresh()
+      try {
+        const event = EventSchemas.parse(JSON.parse(data))
+        if (event.type === EventType.STATE_SNAPSHOT) {
+          const next = jobSnapshotSchema.parse(event.snapshot)
+          if (next.jobId === pendingJobId) setSnapshot(next)
+        } else if (event.type === EventType.RUN_ERROR && event.code === "stream_error") {
+          fallback()
+        } else if (event.type === EventType.RUN_FINISHED || event.type === EventType.RUN_ERROR) {
+          refresh()
+        }
+      } catch (error) {
+        console.error("[v0] Hermes 작업 이벤트 형식 오류:", error)
+        fallback()
+      }
     }
     events.onerror = fallback
     return () => events.close()

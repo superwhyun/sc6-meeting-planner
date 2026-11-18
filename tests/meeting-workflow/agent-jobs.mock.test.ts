@@ -8,6 +8,7 @@ import PizZip from "pizzip"
 import { randomUUID } from "node:crypto"
 
 import { beforeEach, describe, expect, it } from "vitest"
+import { EventSchemas, RunFinishedInterruptOutcomeSchema } from "@ag-ui/core/schemas"
 
 import { GET as artifactDownload } from "../../app/api/meetings/[meetingId]/artifacts/[artifactId]/download/route.ts"
 import { POST as inputsPost } from "../../app/api/meetings/[meetingId]/inputs/route.ts"
@@ -18,7 +19,6 @@ import { GET as jobEvents } from "../../app/api/meetings/[meetingId]/agent-jobs/
 import { POST as jobsPost } from "../../app/api/meetings/[meetingId]/agent-jobs/route.ts"
 import { POST as createMeetingRoute } from "../../app/api/meetings/route.ts"
 import { exchangeRoot, outputDir } from "../../lib/meeting-workflow/agent/files.ts"
-import type { JobStreamEvent } from "../../lib/meeting-workflow/agent/ag-ui.ts"
 import { HermesHttpError, type HermesClient, type HermesRun } from "../../lib/meeting-workflow/agent/hermes.ts"
 import { acknowledgeUnknown, listDocuments, listInputs, createJob, getJob, processNextJob, reconcileRunning, requestCancel } from "../../lib/meeting-workflow/agent/jobs.ts"
 import { parseRunInput, renderLikeHermes } from "./hermes-double.ts"
@@ -317,11 +317,11 @@ describe("MOCK Hermes — durable agent jobs", () => {
     const eventsPath = `/api/meetings/${meetingId}/agent-jobs/${job.id}/events`
     const stream = await jobEvents(req(eventsPath), ctx({ meetingId, jobId: job.id }))
     expect(stream.headers.get("content-type")).toContain("text/event-stream")
-    const events = (await stream.text()).trim().split("\n\n").map((frame) => JSON.parse(frame.slice(6)) as JobStreamEvent)
+    const events = (await stream.text()).trim().split("\n\n").map((frame) => EventSchemas.parse(JSON.parse(frame.slice(6))))
     expect(events.map((event) => event.type)).toEqual(["RUN_STARTED", "STATE_SNAPSHOT", "MESSAGES_SNAPSHOT", "RUN_FINISHED"])
     const end = events.at(-1)
-    if (end?.type !== "RUN_FINISHED" || end.outcome.type !== "interrupt") throw new Error("Expected an interrupt")
-    const [interrupt] = end.outcome.interrupts
+    if (end?.type !== "RUN_FINISHED") throw new Error("Expected the run to finish")
+    const [interrupt] = RunFinishedInterruptOutcomeSchema.parse(end.outcome).interrupts
     expect(interrupt.message).toBe(question)
 
     const resume = (interruptId: string, payload: string) => jobsPost(req(`/api/meetings/${meetingId}/agent-jobs`, {

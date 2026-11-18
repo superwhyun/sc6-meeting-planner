@@ -71,9 +71,15 @@ test("meeting → files and prompt → Hermes question → follow-up → DOCX �
   await page.getByRole("button", { name: "Final Agenda", exact: true }).click()
   await expect(question).toBeVisible()
   await expect(question.getByRole("button", { name: "답변하고 이어서 생성" })).toBeDisabled()
+  await page.route("**/agent-jobs/*/events", (route) => route.fulfill({
+    contentType: "text/event-stream",
+    body: 'data: {"type":"RUN_STARTED","threadId":"missing-run-id"}\n\n',
+  }), { times: 1 })
+  const rejectedEvent = page.waitForEvent("console", (message) => message.text().includes("Hermes 작업 이벤트 형식 오류"))
   await question.getByLabel("Hermes에 보낼 답변").fill(answer)
   await question.getByRole("button", { name: "답변하고 이어서 생성" }).click()
   await expect(page.getByTestId("job-progress")).toHaveAttribute("data-step", "queued")
+  await rejectedEvent
   await processNextJob({ client: mock(true), workerId: "browser-test" })
   expect(context!.inputs.map(({ name }) => name)).toEqual(inputNames)
   expect(context!.previous).toHaveLength(0)
