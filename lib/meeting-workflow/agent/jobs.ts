@@ -470,7 +470,14 @@ function runRequest(job: AgentJob): RunRequest {
   }
   const template = stageTemplate(job.task, meetingGroupType(meeting))
   if (!template.ok) throw new WorkflowError(409, `${template.fileName}: ${template.problem ?? "사용할 수 없는 템플릿"}`)
-  const parent = job.parentJobId ? getJobById(job.parentJobId) : null
+  const previousRequests: NonNullable<RunRequest["previousRequests"]> = []
+  let parentId = job.parentJobId
+  while (parentId) {
+    const parent = getJob(job.meetingId, parentId)
+    previousRequests.push({ instruction: parent.instruction, reply: clarificationFor(parent)?.message ?? parent.result?.summary_ko ?? "" })
+    parentId = parent.parentJobId
+  }
+  previousRequests.reverse()
   const workItems = buildHermesWorkItemsPayload(job.meetingId)
   const checklistTasks: readonly AgentTask[] = ["meeting_minutes", "draft_recommendations", "draft_resolutions"]
   const resolutionChecklist = !workItems && checklistTasks.includes(job.task) ? buildHermesChecklistPayload(job.meetingId) : null
@@ -486,7 +493,7 @@ function runRequest(job: AgentJob): RunRequest {
     ...(job.task === "draft_recommendations" || job.task === "draft_resolutions" ? { references: [{ name: "SC 6 resolution patterns", path: path.join(process.cwd(), "template", "meeting-workflow", "reference", "sc6-resolution-patterns.md") }] } : {}),
     template: { name: template.fileName, path: template.absPath },
     outputDir: outputDir(job.id),
-    ...(parent ? { previousRequest: { instruction: parent.instruction, reply: clarificationFor(parent)?.message ?? parent.result?.summary_ko ?? "" } } : {}),
+    previousRequests,
   }
 }
 

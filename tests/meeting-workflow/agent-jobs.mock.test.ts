@@ -342,6 +342,31 @@ describe("MOCK Hermes — durable agent jobs", () => {
     expect((await resume(interrupt.id, "2027-05-25")).status).toBe(409)
   })
 
+  it("keeps the original request and every answer after a second clarification", async () => {
+    const task = "calling_notice"
+    const clarify = async (question: string) => {
+      const mock = new MockHermes("no_output")
+      mock.getRun = async (runId) => ({ run_id: runId, status: "completed", output: question })
+      await processNextJob(deps(mock))
+    }
+    const answer = (parentJobId: string, payload: string) => createJob(meetingId, {
+      task, parentJobId, resume: [{ interruptId: `${parentJobId}:clarification`, status: "resolved", payload }],
+    }).job
+
+    const first = createJob(meetingId, { task, instruction: "하이브리드 회의 공지를 작성해 주세요." }).job
+    await clarify("회의장 주소를 알려주세요.")
+    const second = answer(first.id, "회의장 주소는 예시로 1번지입니다.")
+    await clarify("등록 마감일을 알려주세요.")
+    const third = answer(second.id, "등록 마감일은 2027-05-24입니다.")
+    await processNextJob(deps(new MockHermes()))
+
+    const request = sent.get(third.id)!
+    expect(request).toContain(`${first.instruction}\nyour previous reply:\n회의장 주소를 알려주세요.`)
+    expect(request).toContain(`${second.instruction}\nyour previous reply:\n등록 마감일을 알려주세요.`)
+    expect(request).toContain(`User prompt:\n${third.instruction}`)
+    expect(getJob(meetingId, third.id).status).toBe("succeeded")
+  })
+
   it("cancels queued jobs immediately and running jobs via Hermes stop", async () => {
     const q = createJob(meetingId, { task: "calling_notice", instruction: "cancel me" }).job
     expect(requestCancel(meetingId, q.id).status).toBe("cancelled")
