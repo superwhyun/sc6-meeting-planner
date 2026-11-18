@@ -14,9 +14,11 @@ import { POST as inputsPost } from "../../app/api/meetings/[meetingId]/inputs/ro
 import { DELETE as inputDelete } from "../../app/api/meetings/[meetingId]/inputs/[inputId]/route.ts"
 import { DELETE as artifactDelete } from "../../app/api/meetings/[meetingId]/artifacts/[artifactId]/route.ts"
 import { DELETE as jobDelete } from "../../app/api/meetings/[meetingId]/agent-jobs/[jobId]/route.ts"
+import { GET as jobEvents } from "../../app/api/meetings/[meetingId]/agent-jobs/[jobId]/events/route.ts"
 import { POST as jobsPost } from "../../app/api/meetings/[meetingId]/agent-jobs/route.ts"
 import { POST as createMeetingRoute } from "../../app/api/meetings/route.ts"
 import { exchangeRoot, outputDir } from "../../lib/meeting-workflow/agent/files.ts"
+import type { JobStreamEvent } from "../../lib/meeting-workflow/agent/ag-ui.ts"
 import { HermesHttpError, type HermesClient, type HermesRun } from "../../lib/meeting-workflow/agent/hermes.ts"
 import { acknowledgeUnknown, listDocuments, listInputs, createJob, getJob, processNextJob, reconcileRunning, requestCancel } from "../../lib/meeting-workflow/agent/jobs.ts"
 import { parseRunInput, renderLikeHermes } from "./hermes-double.ts"
@@ -287,6 +289,44 @@ describe("MOCK Hermes — durable agent jobs", () => {
     expect(follow.hermesSessionId).toBe(j.hermesSessionId)
     await processNextJob(deps(new MockHermes()))
     expect(request(follow.id).previous.map((p) => p.name).join()).toContain("Calling-Notice-MOCK.docx")
+  })
+
+  it("streams a stored AG-UI interrupt and resumes it once with the original WG and SC inputs", async () => {
+    const inputs = await Promise.all(["wg.csv", "sc.csv"].map(async (name) => {
+      const res = await upload(name, Buffer.from("N number,Title\n612,Test document\n"))
+      expect(res.status).toBe(201)
+      return (await res.json()).inputs[0].id as string
+    }))
+    const { job } = createJob(meetingId, { task: "final_agenda", instruction: "Final Agenda", inputIds: inputs })
+    const mock = new MockHermes("no_output")
+    mock.getRun = async (runId) => ({ run_id: runId, status: "completed", output: "회의 날짜를 알려주세요." })
+    await processNextJob(deps(mock))
+
+    const eventsPath = `/api/meetings/${meetingId}/agent-jobs/${job.id}/events`
+    const stream = await jobEvents(req(eventsPath), ctx({ meetingId, jobId: job.id }))
+    expect(stream.headers.get("content-type")).toContain("text/event-stream")
+    const events = (await stream.text()).trim().split("\n\n").map((frame) => JSON.parse(frame.slice(6)) as JobStreamEvent)
+    expect(events.map((event) => event.type)).toEqual(["RUN_STARTED", "STATE_SNAPSHOT", "MESSAGES_SNAPSHOT", "RUN_FINISHED"])
+    const end = events.at(-1)
+    if (end?.type !== "RUN_FINISHED" || end.outcome.type !== "interrupt") throw new Error("Expected an interrupt")
+    const [interrupt] = end.outcome.interrupts
+    expect(interrupt.message).toBe("회의 날짜를 알려주세요.")
+
+    const resume = (interruptId: string, payload: string) => jobsPost(req(`/api/meetings/${meetingId}/agent-jobs`, {
+      method: "POST",
+      body: { task: "final_agenda", parentJobId: job.id, resume: [{ interruptId, status: "resolved", payload }] },
+    }), ctx({ meetingId }))
+    expect((await resume("wrong-id", "2027-05-24")).status).toBe(400)
+    expect((await resume(interrupt.id, "   ")).status).toBe(400)
+    const created = await resume(interrupt.id, "2027-05-24")
+    expect(created.status).toBe(201)
+    const follow = (await created.json()).job
+    expect(follow).toMatchObject({ parentJobId: job.id, inputIds: inputs, hermesSessionId: job.hermesSessionId, instruction: "2027-05-24" })
+    await processNextJob(deps(mock))
+    const replay = await resume(interrupt.id, "2027-05-24")
+    expect(replay.status).toBe(200)
+    expect(await replay.json()).toMatchObject({ deduplicated: true, job: { id: follow.id } })
+    expect((await resume(interrupt.id, "2027-05-25")).status).toBe(409)
   })
 
   it("cancels queued jobs immediately and running jobs via Hermes stop", async () => {

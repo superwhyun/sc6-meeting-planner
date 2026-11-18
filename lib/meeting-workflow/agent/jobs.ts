@@ -16,6 +16,7 @@ import { verifiedTemplates } from "../template-registry.ts"
 import { HermesHttpError, MIN_JOB_TIMEOUT_SECONDS, type HermesClient, type HermesRun } from "./hermes.ts"
 import { stageTemplate } from "../stage-templates.ts"
 import { buildHermesChecklistPayload, buildHermesWorkItemsPayload } from "../work-items.ts"
+import { clarificationAnswer, clarificationFor } from "./ag-ui.ts"
 import { AGENT_TASK_LABELS, AGENT_TASKS, FINAL_AGENDA_LIST_LABELS, NON_WG_HIDDEN_TASKS, STAGE_TEMPLATES, buildInput, buildInstructions, checkTaskPrompt, defaultTaskPrompt, readReply, type AgentTask, type FinalMessage, type RunRequest } from "./prompt.ts"
 
 /**
@@ -221,10 +222,10 @@ function getJobById(jobId: string): AgentJob {
 }
 
 export function listJobs(meetingId: string): AgentJob[] {
-  return (getDb().prepare("SELECT * FROM agent_jobs WHERE meeting_id = ? ORDER BY created_at DESC LIMIT 100").all(meetingId) as Row[]).map(rowToJob)
+  return (getDb().prepare("SELECT * FROM agent_jobs WHERE meeting_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 100").all(meetingId) as Row[]).map(rowToJob)
 }
 
-export type CreateJobInput = { task?: unknown; instruction?: unknown; reasoningEffort?: unknown; inputIds?: unknown; parentJobId?: unknown; repeat?: unknown; artifactIds?: unknown }
+export type CreateJobInput = { task?: unknown; instruction?: unknown; reasoningEffort?: unknown; inputIds?: unknown; parentJobId?: unknown; repeat?: unknown; artifactIds?: unknown; resume?: unknown }
 
 /** Resolutions의 입력 문서: WG는 Recommendations, AG·AHG는 Meeting Minutes(최신 것). */
 export function resolutionsSource(meetingId: string, groupType: GroupType): { label: string; artifact: AgentArtifact | null } {
@@ -241,16 +242,34 @@ export function createJob(meetingId: string, body: CreateJobInput, opts: { timeo
   const meeting = getMeeting(meetingId)
   if (typeof body.task !== "string" || !(AGENT_TASKS as readonly string[]).includes(body.task)) throw new WorkflowError(400, "작업 종류를 선택하세요")
   const task = body.task as AgentTask
-  const instruction = typeof body.instruction === "string" ? body.instruction.trim() : defaultTaskPrompt(task, meetingGroupType(meeting))
+  const resuming = body.resume !== undefined
+  const parent = body.parentJobId ? getJob(meetingId, String(body.parentJobId)) : null
+  if (parent && parent.task !== task) throw new WorkflowError(400, "같은 단계의 작업에만 이어서 요청할 수 있습니다")
+  if (parent && !TERMINAL.includes(parent.status)) throw new WorkflowError(409, "이전 작업이 아직 끝나지 않았습니다")
+  const instruction = resuming
+    ? parent && clarificationAnswer(parent, body.resume)
+    : typeof body.instruction === "string" ? body.instruction.trim() : defaultTaskPrompt(task, meetingGroupType(meeting))
+  if (instruction === null) throw new WorkflowError(400, "Hermes 추가 질문에 답변을 입력하세요")
   const problem = checkTaskPrompt(instruction)
   if (problem) throw new WorkflowError(400, problem)
-  const rawEffort = body.reasoningEffort == null ? meeting.reasoningEffort : String(body.reasoningEffort).trim().toLowerCase()
+  const db = getDb()
+  const previousAnswer = () => {
+    if (!resuming || !parent) return null
+    const children = db.prepare("SELECT * FROM agent_jobs WHERE meeting_id = ? AND parent_job_id = ? ORDER BY created_at DESC, rowid DESC").all(meetingId, parent.id) as Row[]
+    const matching = children.find((child) => child.instruction === instruction)
+    if (matching) return { job: rowToJob(matching), deduplicated: true }
+    if (children.length) throw new WorkflowError(409, "이 질문에는 이미 답변이 제출되었습니다")
+    return null
+  }
+  const previous = previousAnswer()
+  if (previous) return previous
+  const rawEffort = resuming && parent ? parent.reasoningEffort : body.reasoningEffort == null ? meeting.reasoningEffort : String(body.reasoningEffort).trim().toLowerCase()
   if (!(REASONING_EFFORTS as readonly string[]).includes(rawEffort)) throw new WorkflowError(400, "유효하지 않은 reasoning 옵션입니다")
   const reasoningEffort = rawEffort as ReasoningEffort
   if (meetingGroupType(meeting) !== "WG" && NON_WG_HIDDEN_TASKS.includes(task)) throw new WorkflowError(400, `${meetingGroupType(meeting)}에는 ${AGENT_TASK_LABELS[task]} 단계가 없습니다`)
   const template = stageTemplate(task, meetingGroupType(meeting))
   if (!template.ok) throw new WorkflowError(409, template.problem ?? "사용할 수 없는 템플릿입니다")
-  const inputIds = Array.isArray(body.inputIds) ? body.inputIds.map(String) : []
+  const inputIds = resuming && parent ? parent.inputIds : Array.isArray(body.inputIds) ? body.inputIds.map(String) : []
   if (inputIds.length > 20) throw new WorkflowError(400, "입력 파일은 20개까지 선택할 수 있습니다")
   const inputs = [...new Set(inputIds)].map((id) => getInput(meetingId, id))
   if (task === "final_agenda" && meetingGroupType(meeting) === "WG") {
@@ -258,14 +277,8 @@ export function createJob(meetingId: string, body: CreateJobInput, opts: { timeo
     if (inputs.length !== 2) throw new WorkflowError(400, "Final Agenda는 WG 문서 목록 CSV와 SC 문서 목록 CSV를 모두 올려야 합니다")
     if (inputs.some((i) => i.ext !== "csv")) throw new WorkflowError(400, "Final Agenda 문서 목록은 CSV 파일만 사용할 수 있습니다")
   }
-  let parent: AgentJob | null = null
-  if (body.parentJobId) {
-    parent = getJob(meetingId, String(body.parentJobId))
-    if (parent.task !== task) throw new WorkflowError(400, "같은 단계의 작업에만 이어서 요청할 수 있습니다")
-    if (!TERMINAL.includes(parent.status)) throw new WorkflowError(409, "이전 작업이 아직 끝나지 않았습니다")
-  }
-  let artifactIds = Array.isArray(body.artifactIds) ? [...new Set(body.artifactIds.map(String))] : []
-  if (task === "draft_resolutions") {
+  let artifactIds = resuming && parent ? parent.artifactIds : Array.isArray(body.artifactIds) ? [...new Set(body.artifactIds.map(String))] : []
+  if (task === "draft_resolutions" && !resuming) {
     // Resolutions 입력 자동 첨부: WG는 최신 Recommendations, AG·AHG는 최신 Meeting Minutes
     const src = resolutionsSource(meetingId, meetingGroupType(meeting))
     if (!src.artifact) throw new WorkflowError(400, `먼저 ${src.label} 문서를 만드세요. Resolutions는 ${src.label} 문서를 바탕으로 작성합니다.`)
@@ -281,8 +294,9 @@ export function createJob(meetingId: string, body: CreateJobInput, opts: { timeo
   const workItemsPayload = buildHermesWorkItemsPayload(meetingId)
   const checklistPayload = !workItemsPayload && CHECKLIST_TASKS.includes(task) ? buildHermesChecklistPayload(meetingId) : null
   const requestHash = sha256(JSON.stringify({ meetingId, meetingVersion: meeting.version, task, instruction, reasoningEffort, inputs: task === "final_agenda" ? inputs.map((i) => i.sha256) : inputs.map((i) => i.sha256).sort(), artifacts: artifacts.map((a) => a.sha256).sort(), parent: parent?.id ?? null, workItems: workItemsPayload, resolutionChecklist: checklistPayload }))
-  const db = getDb()
   return transaction(db, () => {
+    const replay = previousAnswer()
+    if (replay) return replay
     const same = db.prepare("SELECT * FROM agent_jobs WHERE meeting_id = ? AND request_hash = ? ORDER BY created_at DESC").all(meetingId, requestHash) as Row[]
     const unknown = same.find((r) => r.status === "unknown_execution" && !r.unknown_reviewed_at)
     if (unknown) throw new WorkflowError(409, "같은 요청의 이전 실행 결과를 알 수 없습니다(unknown_execution). 먼저 그 작업을 확인 처리하세요.")
@@ -472,7 +486,7 @@ function runRequest(job: AgentJob): RunRequest {
     ...(job.task === "draft_recommendations" || job.task === "draft_resolutions" ? { references: [{ name: "SC 6 resolution patterns", path: path.join(process.cwd(), "template", "meeting-workflow", "reference", "sc6-resolution-patterns.md") }] } : {}),
     template: { name: template.fileName, path: template.absPath },
     outputDir: outputDir(job.id),
-    ...(parent ? { previousRequest: { instruction: parent.instruction, reply: parent.result?.summary_ko ?? "" } } : {}),
+    ...(parent ? { previousRequest: { instruction: parent.instruction, reply: clarificationFor(parent)?.message ?? parent.result?.summary_ko ?? "" } } : {}),
   }
 }
 
@@ -620,7 +634,7 @@ async function submit(job: AgentJob, deps: WorkerDeps): Promise<boolean> {
   try {
     const { runId, replayed } = await client.createRun({
       input: buildInput(runRequest(job)),
-      instructions: buildInstructions(),
+      instructions: buildInstructions(job.task),
       sessionId: job.hermesSessionId,
       idempotencyKey: job.idempotencyKey,
       model: job.meetingSnapshot?.model || undefined,

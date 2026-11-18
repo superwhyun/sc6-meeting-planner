@@ -360,13 +360,16 @@ describe("highlightMarkedSpans & no-question highlight prompts", () => {
     expect(docXml).toContain(": Uncertain placement")
   })
 
-  it("instructs Hermes to highlight uncertain content in yellow instead of asking questions across all stages", () => {
+  it("preserves fallback formatting and only pauses Final Agenda for essential scheduling details", () => {
     const instructions = buildInstructions()
     expect(instructions).toContain("==...==")
     expect(instructions).toContain("highlight")
     expect(instructions).toContain("Do NOT overwrite those template-specified defaults with `==TBD==`")
     expect(instructions).toContain("do NOT call `vision_analyze`")
-    expect(instructions).not.toContain("ask the user when needed")
+    expect(instructions).toContain("without pausing for clarification")
+    expect(buildInstructions("final_agenda")).toContain('status "needs_clarification"')
+    expect(buildInstructions("final_agenda")).toContain("has no template default")
+    expect(buildInstructions("final_agenda")).toContain("If the user confirms a value is undecided")
     for (const task of ["calling_notice", "draft_agenda", "final_agenda", "draft_recommendations", "draft_resolutions", "meeting_minutes"] as const) {
       expect(TASK_PROMPTS[task]).toContain("형광색")
       expect(TASK_PROMPTS[task]).not.toContain("질문해 주세요")

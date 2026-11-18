@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Textarea } from "@/components/ui/textarea"
+import { clarificationFor, type JobSnapshot, type JobStreamEvent } from "@/lib/meeting-workflow/agent/ag-ui"
 import type { AgentArtifact, AgentJob, MeetingInput } from "@/lib/meeting-workflow/agent/jobs"
 import type { JobProgress } from "@/lib/meeting-workflow/agent/progress"
 import { AGENT_TASKS, AGENT_TASK_LABELS, NON_WG_HIDDEN_TASKS, taskPromptFor, type AgentTask } from "@/lib/meeting-workflow/agent/prompt"
@@ -21,7 +22,7 @@ import { MeetingTemplateControls } from "./meeting-template-controls"
 import { WorkItemDecisions } from "./work-item-decisions"
 
 type Overview = { jobs: Array<AgentJob & { progress?: JobProgress }>; inputs: MeetingInput[]; documents: AgentArtifact[] }
-type Draft = { prompt: string; inputIds: string[]; parentJobId?: string; wgListId?: string; scListId?: string }
+type Draft = { prompt: string; inputIds: string[]; wgListId?: string; scListId?: string }
 type ListSlot = "wgListId" | "scListId"
 const LIST_SLOTS: Array<{ key: ListSlot; label: string; hint: string }> = [
   { key: "wgListId", label: "1. WG 문서 목록 (CSV)", hint: "목록의 모든 문서가 어젠다에 반영됩니다." },
@@ -89,15 +90,50 @@ export function HermesWorkspace({
   const [cnPatch, setCnPatch] = useState<Partial<Record<CallingNoticeFieldDef["key"], string>>>({})
   const [showAllCnFields, setShowAllCnFields] = useState(false)
   const [promptOpen, setPromptOpen] = useState<Partial<Record<AgentTask, boolean>>>({})
+  const [snapshot, setSnapshot] = useState<JobSnapshot | null>(null)
+  const [reply, setReply] = useState<{ jobId: string; text: string } | null>(null)
+  const appliedLoad = useRef(0)
+  const nextLoad = useRef(0)
   const groupType: GroupType = meeting ? meetingGroupType(meeting) : "WG"
   const draft = drafts[task] ?? defaultDraft(task, groupType)
   const visibleTasks = AGENT_TASKS.filter((t) => groupType === "WG" || !NON_WG_HIDDEN_TASKS.includes(t))
   function edit(patch: Partial<Draft>) { setDrafts((all) => ({ ...all, [task]: { ...draft, ...patch } })) }
   const load = useCallback(async () => {
+    const sequence = ++nextLoad.current
     const res = await api<Overview>(`/api/meetings/${meetingId}/agent-jobs`)
+    if (sequence < appliedLoad.current) return
+    appliedLoad.current = sequence
     if (res.ok) { setData(res.body); setError("") }
     else setError(res.error)
   }, [meetingId])
+  const jobs = data?.jobs.filter((j) => j.task === task) ?? []
+  const latestJob = jobs[0]
+  const pendingJob = jobs.find((j) => ACTIVE.includes(j.status))
+  const observed = snapshot?.jobId === pendingJob?.id ? snapshot : null
+  const activeJob = pendingJob && (!observed || ACTIVE.includes(observed.status)) ? pendingJob : undefined
+  const progress = observed?.progress ?? activeJob?.progress
+  const question = latestJob && !activeJob
+    ? (observed?.jobId === latestJob.id ? observed.clarification : clarificationFor(latestJob))
+    : null
+  const answer = reply?.jobId === latestJob?.id ? reply?.text ?? "" : ""
+  const pendingJobId = pendingJob?.id
+  useEffect(() => {
+    if (!pendingJobId || showContributions) return
+    const events = new EventSource(`/api/meetings/${meetingId}/agent-jobs/${pendingJobId}/events`)
+    const refresh = () => { events.close(); void load() }
+    const fallback = () => {
+      setSnapshot((current) => current?.jobId === pendingJobId ? null : current)
+      refresh()
+    }
+    events.onmessage = ({ data }) => {
+      const event = JSON.parse(data) as JobStreamEvent
+      if (event.type === "STATE_SNAPSHOT" && event.snapshot.jobId === pendingJobId) setSnapshot(event.snapshot)
+      if (event.type === "RUN_ERROR" && event.code === "stream_error") fallback()
+      else if (event.type === "RUN_FINISHED" || event.type === "RUN_ERROR") refresh()
+    }
+    events.onerror = fallback
+    return () => events.close()
+  }, [load, meetingId, pendingJobId, showContributions])
   useEffect(() => {
     const initial = setTimeout(() => void load(), 0)
     const timer = setInterval(() => void load(), 3000)
@@ -202,14 +238,28 @@ export function HermesWorkspace({
           task,
           instruction: draft.prompt,
           inputIds: noAttach ? [] : task === "final_agenda" && groupType === "WG" ? [listIdFor("wgListId"), listIdFor("scListId")] : draft.inputIds.filter((id) => data?.inputs.some((f) => f.id === id)),
-          parentJobId: draft.parentJobId,
         },
       })
       if (res.ok) {
         setMessage(res.body.deduplicated ? "진행 중인 같은 요청을 표시합니다." : "Hermes에 요청했습니다.")
-        edit({ parentJobId: undefined, inputIds: [] })
+        edit({ inputIds: [] })
         await load()
       } else setMessage(res.error)
+    } finally { setBusy(false) }
+  }
+  async function answerQuestion() {
+    if (!latestJob || !question || !answer.trim() || generationBlocked || busy) return
+    setBusy(true)
+    try {
+      if (task === "calling_notice" && !(await saveCallingNoticeFields())) return
+      const res = await api(`/api/meetings/${meetingId}/agent-jobs`, {
+        json: { task, parentJobId: latestJob.id, resume: [{ interruptId: question.id, status: "resolved", payload: answer }] },
+      })
+      if (res.ok) {
+        setReply(null)
+        setMessage("Hermes에 답변을 보내고 문서 생성을 이어서 요청했습니다.")
+      } else setMessage(res.error)
+      await load()
     } finally { setBusy(false) }
   }
   async function action(job: AgentJob, name: "cancel" | "ack-unknown") {
@@ -220,13 +270,10 @@ export function HermesWorkspace({
       await load()
     } finally { setBusy(false) }
   }
-  const jobs = data?.jobs.filter((j) => j.task === task) ?? []
-  const activeJob = jobs.find((j) => ACTIVE.includes(j.status))
-  const latestJob = jobs[0]
   const documents = data?.documents.filter((d) => d.task === task) ?? []
   const noAttachmentStage = NO_ATTACHMENT_TASKS.includes(task)
   const promptCollapsible = COLLAPSED_PROMPT_TASKS.includes(task)
-  const promptVisible = !promptCollapsible || !!promptOpen[task] || !!draft.parentJobId
+  const promptVisible = !promptCollapsible || !!promptOpen[task]
   const listFile = (id?: string) => (id ? data?.inputs.find((f) => f.id === id) : undefined)
   /** 이번에 고른 목록 파일, 없으면 그 칸으로 마지막에 올린 파일(새로고침해도 유지). */
   const listIdFor = (slot: ListSlot) => listFile(draft[slot])?.id
@@ -390,7 +437,7 @@ export function HermesWorkspace({
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <Button onClick={() => void submit()} disabled={busy || generationBlocked || !data || !draft.prompt.trim() || listsMissing || recommendationMissing}>{draft.parentJobId ? "이어서 요청" : "문서 생성"}</Button>
+          <Button onClick={() => void submit()} disabled={busy || generationBlocked || !data || !draft.prompt.trim() || listsMissing || recommendationMissing}>문서 생성</Button>
           {activeJob ? (
             <Button variant="outline" size="sm" disabled={busy || activeJob.cancelRequested} onClick={() => void action(activeJob, "cancel")}>
               {activeJob.cancelRequested ? "취소 요청됨" : "취소"}
@@ -403,10 +450,20 @@ export function HermesWorkspace({
           ) : null}
         </div>
         {listsMissing ? <p className="text-sm text-amber-700">WG 문서 목록과 SC 문서 목록 CSV를 모두 올려야 문서를 만들 수 있습니다.</p> : null}
-        {activeJob?.progress ? (
-          <JobProgressView progress={activeJob.progress} startedAt={activeJob.startedAt} createdAt={activeJob.createdAt} active={true} />
+        {activeJob && progress ? (
+          <JobProgressView progress={progress} startedAt={observed?.startedAt ?? activeJob.startedAt} createdAt={activeJob.createdAt} active={true} />
+        ) : null}
+        {question && latestJob ? (
+          <form className="space-y-3 rounded-lg border bg-muted/30 p-4" aria-label="Hermes 추가 질문" onSubmit={(event) => { event.preventDefault(); void answerQuestion() }}>
+            <h3 className="font-semibold">Hermes 추가 질문</h3>
+            <p className="whitespace-pre-wrap break-words text-sm">{question.message}</p>
+            <Label htmlFor={`hermes-answer-${latestJob.id}`}>Hermes에 보낼 답변</Label>
+            <Textarea id={`hermes-answer-${latestJob.id}`} value={answer} rows={3} maxLength={question.responseSchema.maxLength} disabled={busy} onChange={(event) => setReply({ jobId: latestJob.id, text: event.target.value })} />
+            <Button type="submit" disabled={busy || generationBlocked || !answer.trim()}>답변하고 이어서 생성</Button>
+          </form>
         ) : null}
         {!activeJob && latestJob?.error ? <p className="text-sm text-red-600">{latestJob.error}</p> : null}
+        {!activeJob && latestJob?.status === "needs_clarification" && !question ? <p role="status" className="text-sm">Hermes가 문서나 추가 질문을 반환하지 않았습니다.</p> : null}
         {generationBlocked ? <p className="text-sm text-amber-700">시간표 변경사항을 저장하거나 취소한 뒤 문서를 생성하세요.</p> : null}
         {message ? <p role="status" className="text-sm">{message}</p> : null}
       </section>
