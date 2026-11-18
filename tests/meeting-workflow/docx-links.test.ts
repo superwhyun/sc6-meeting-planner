@@ -8,7 +8,7 @@ import { POST as agendaSyncPost } from "../../app/api/meetings/[meetingId]/agend
 import { POST as inputsPost } from "../../app/api/meetings/[meetingId]/inputs/route.ts"
 import { collapseDoubleBrackets, extractCsvAgendaItems, extractCsvDocLinks, highlightMarkedSpans, linkifyDocNumbers } from "../../lib/meeting-workflow/docx-links.ts"
 import { finalizeDocx } from "../../lib/meeting-workflow/filldoc-cli.ts"
-import { buildInstructions, TASK_PROMPTS } from "../../lib/meeting-workflow/agent/prompt.ts"
+import { AGENT_TASKS, AGENT_TASK_LABELS, buildInstructions, TASK_PROMPTS } from "../../lib/meeting-workflow/agent/prompt.ts"
 import { createMeeting, getMeeting } from "../../lib/meeting-workflow/service.ts"
 import type { HermesClient } from "../../lib/meeting-workflow/agent/hermes.ts"
 import { addInput, artifactFile, createJob, getJob, processNextJob } from "../../lib/meeting-workflow/agent/jobs.ts"
@@ -360,25 +360,19 @@ describe("highlightMarkedSpans & no-question highlight prompts", () => {
     expect(docXml).toContain(": Uncertain placement")
   })
 
-  it("preserves fallback formatting and only pauses Final Agenda for essential scheduling details", () => {
-    const instructions = buildInstructions()
+  it.each(AGENT_TASKS)("preserves template fallbacks and allows %s to ask for essential facts", (task) => {
+    const instructions = buildInstructions(task)
     expect(instructions).toContain("==...==")
     expect(instructions).toContain("highlight")
     expect(instructions).toContain("Do NOT overwrite those template-specified defaults with `==TBD==`")
     expect(instructions).toContain("do NOT call `vision_analyze`")
-    expect(instructions).toContain("without pausing for clarification")
-    expect(buildInstructions("final_agenda")).toContain('status "needs_clarification"')
-    expect(buildInstructions("final_agenda")).toContain("has no template default")
-    expect(buildInstructions("final_agenda")).toContain("If the user confirms a value is undecided")
-    for (const task of ["calling_notice", "draft_agenda", "final_agenda", "draft_recommendations", "draft_resolutions", "meeting_minutes"] as const) {
-      expect(TASK_PROMPTS[task]).toContain("형광색")
-      expect(TASK_PROMPTS[task]).not.toContain("질문해 주세요")
-      expect(TASK_PROMPTS[task]).not.toContain("질문하세요")
-    }
-    expect(TASK_PROMPTS.draft_agenda).toContain("filldoc extract-doc")
-    expect(TASK_PROMPTS.final_agenda).toContain("filldoc extract-doc")
-    expect(TASK_PROMPTS.draft_recommendations).toContain("filldoc extract-doc")
-    expect(TASK_PROMPTS.draft_resolutions).toContain("filldoc extract-doc")
+    expect(instructions).toContain(`CLARIFICATION POLICY FOR ${AGENT_TASK_LABELS[task]}`)
+    expect(instructions).toContain('status "needs_clarification"')
+    expect(instructions).toContain("an essential fact is missing or conflicting and a template default cannot safely represent it")
+    expect(instructions).toContain("If the user confirms a value is undecided")
+    expect(TASK_PROMPTS[task]).toContain("형광색")
+    expect(TASK_PROMPTS[task]).toContain("filldoc extract-doc")
+    expect(TASK_PROMPTS[task]).not.toMatch(/질문(?:으로 멈추지|하지) 말고/)
   })
 
   it("auto-highlights bare TBD, [TBD], and Nxxx placeholders across non-agenda documents without touching existing hyperlinks", () => {

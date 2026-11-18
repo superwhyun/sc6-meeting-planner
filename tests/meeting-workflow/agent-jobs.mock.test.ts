@@ -24,7 +24,7 @@ import { acknowledgeUnknown, listDocuments, listInputs, createJob, getJob, proce
 import { parseRunInput, renderLikeHermes } from "./hermes-double.ts"
 import { updateMeeting } from "../../lib/meeting-workflow/service.ts"
 import { replaceStageTemplate, stageTemplate } from "../../lib/meeting-workflow/stage-templates.ts"
-import { buildInput } from "../../lib/meeting-workflow/agent/prompt.ts"
+import { AGENT_TASKS, AGENT_TASK_LABELS, buildInput } from "../../lib/meeting-workflow/agent/prompt.ts"
 import { getDb } from "../../lib/meeting-workflow/db.ts"
 import { docxText } from "../../lib/meeting-workflow/render.ts"
 import { buildContributionsWorkbook } from "./fixtures/contributions-workbook.ts"
@@ -43,7 +43,7 @@ class MockHermes {
   runs = new Map<string, { jobId: string; polls: number; stopped: boolean }>()
   stops: string[] = []
   constructor(public behaviour: Behaviour = "render_ok") {}
-  async createRun(a: { input: string; idempotencyKey: string; model?: string; provider?: string }) {
+  async createRun(a: { input: string; instructions?: string; idempotencyKey: string; model?: string; provider?: string }) {
     this.requests.push(a)
     sent.set(a.input.match(/job_id: (\S+)/)![1], a.input)
     const existing = [...this.runs.entries()].find(([, r]) => this.keys.includes(a.idempotencyKey) && r.jobId === a.input.match(/job_id: (\S+)/)![1])
@@ -291,15 +291,26 @@ describe("MOCK Hermes — durable agent jobs", () => {
     expect(request(follow.id).previous.map((p) => p.name).join()).toContain("Calling-Notice-MOCK.docx")
   })
 
-  it("streams a stored AG-UI interrupt and resumes it once with the original WG and SC inputs", async () => {
-    const inputs = await Promise.all(["wg.csv", "sc.csv"].map(async (name) => {
+  it.each(AGENT_TASKS)("streams and resumes AG-UI questions for %s", async (task) => {
+    if (task === "draft_resolutions") {
+      createJob(meetingId, { task: "draft_recommendations" })
+      await processNextJob(deps(new MockHermes()))
+    }
+    const inputNames = task === "final_agenda" ? ["wg.csv", "sc.csv"] : []
+    const inputs = await Promise.all(inputNames.map(async (name) => {
       const res = await upload(name, Buffer.from("N number,Title\n612,Test document\n"))
       expect(res.status).toBe(201)
       return (await res.json()).inputs[0].id as string
     }))
-    const { job } = createJob(meetingId, { task: "final_agenda", instruction: "Final Agenda", inputIds: inputs })
+    const { job } = createJob(meetingId, { task, inputIds: inputs })
     const mock = new MockHermes("no_output")
-    mock.getRun = async (runId) => ({ run_id: runId, status: "completed", output: "회의 날짜를 알려주세요." })
+    const createRun = mock.createRun.bind(mock)
+    mock.createRun = async (args) => {
+      expect(args.instructions).toContain(`CLARIFICATION POLICY FOR ${AGENT_TASK_LABELS[task]}`)
+      return createRun(args)
+    }
+    const question = "자료에서 확인되지 않는 내용을 알려주세요."
+    mock.getRun = async (runId) => ({ run_id: runId, status: "completed", output: JSON.stringify({ status: "needs_clarification", summary_ko: "추가 확인 필요", clarifications: [{ question }] }) })
     await processNextJob(deps(mock))
 
     const eventsPath = `/api/meetings/${meetingId}/agent-jobs/${job.id}/events`
@@ -310,19 +321,21 @@ describe("MOCK Hermes — durable agent jobs", () => {
     const end = events.at(-1)
     if (end?.type !== "RUN_FINISHED" || end.outcome.type !== "interrupt") throw new Error("Expected an interrupt")
     const [interrupt] = end.outcome.interrupts
-    expect(interrupt.message).toBe("회의 날짜를 알려주세요.")
+    expect(interrupt.message).toBe(question)
 
     const resume = (interruptId: string, payload: string) => jobsPost(req(`/api/meetings/${meetingId}/agent-jobs`, {
       method: "POST",
-      body: { task: "final_agenda", parentJobId: job.id, resume: [{ interruptId, status: "resolved", payload }] },
+      body: { task, parentJobId: job.id, resume: [{ interruptId, status: "resolved", payload }] },
     }), ctx({ meetingId }))
     expect((await resume("wrong-id", "2027-05-24")).status).toBe(400)
     expect((await resume(interrupt.id, "   ")).status).toBe(400)
     const created = await resume(interrupt.id, "2027-05-24")
     expect(created.status).toBe(201)
     const follow = (await created.json()).job
-    expect(follow).toMatchObject({ parentJobId: job.id, inputIds: inputs, hermesSessionId: job.hermesSessionId, instruction: "2027-05-24" })
-    await processNextJob(deps(mock))
+    expect(follow).toMatchObject({ parentJobId: job.id, inputIds: inputs, artifactIds: job.artifactIds, hermesSessionId: job.hermesSessionId, instruction: "2027-05-24" })
+    await processNextJob(deps(new MockHermes()))
+    expect(getJob(meetingId, follow.id).status).toBe("succeeded")
+    expect(sent.get(follow.id)).toContain(question)
     const replay = await resume(interrupt.id, "2027-05-24")
     expect(replay.status).toBe(200)
     expect(await replay.json()).toMatchObject({ deduplicated: true, job: { id: follow.id } })
