@@ -24,10 +24,11 @@ import { acknowledgeUnknown, listDocuments, listInputs, createJob, getJob, proce
 import { parseRunInput, renderLikeHermes } from "./hermes-double.ts"
 import { updateMeeting } from "../../lib/meeting-workflow/service.ts"
 import { replaceStageTemplate, stageTemplate } from "../../lib/meeting-workflow/stage-templates.ts"
-import { AGENT_TASKS, AGENT_TASK_LABELS, buildInput } from "../../lib/meeting-workflow/agent/prompt.ts"
+import { ACCEPT_REMAINING_TBD, AGENT_TASKS, AGENT_TASK_LABELS, buildInput } from "../../lib/meeting-workflow/agent/prompt.ts"
 import { getDb } from "../../lib/meeting-workflow/db.ts"
 import { docxText } from "../../lib/meeting-workflow/render.ts"
 import { buildContributionsWorkbook } from "./fixtures/contributions-workbook.ts"
+import { CALLING_NOTICE_TEST_DATA } from "./fixtures/calling-notice-data.ts"
 import { ctx, freshDataDir, req, TEST_MEETING } from "./helpers.ts"
 
 type Behaviour = "render_ok" | "invalid_json" | "claims_missing" | "clarify" | "hang" | "fail" | "unknown" | "no_output" | "prose_render" | "unreadable" | "unresolved"
@@ -224,7 +225,7 @@ describe("MOCK Hermes — durable agent jobs", () => {
     expect(replaced.template.ok).toBe(true)
     const wg = (await (await upload("WG list.csv", new TextEncoder().encode("N number,Title\n612,TEST DATA WG doc\n"))).json()).inputs[0].id
     const sc = (await (await upload("SC list.csv", new TextEncoder().encode("N number,Title\n18900,TEST DATA SC doc\n"))).json()).inputs[0].id
-    const job = createJob(meetingId, { task: "final_agenda", instruction: "replaced template", inputIds: [wg, sc] }).job
+    const job = createJob(meetingId, { task: "final_agenda", instruction: `replaced template\n${ACCEPT_REMAINING_TBD}`, inputIds: [wg, sc] }).job
     await processNextJob(deps(new MockHermes()))
     const r = request(job.id)
     expect(r.template).toMatch(/templates\/final-agenda-sc6-wg7-v1\/[0-9a-f]{64}\.docx$/)
@@ -329,14 +330,15 @@ describe("MOCK Hermes — durable agent jobs", () => {
     }), ctx({ meetingId }))
     expect((await resume("wrong-id", "2027-05-24")).status).toBe(400)
     expect((await resume(interrupt.id, "   ")).status).toBe(400)
-    const created = await resume(interrupt.id, "2027-05-24")
+    const answer = task === "draft_agenda" ? `2027-05-24\n${ACCEPT_REMAINING_TBD}` : "2027-05-24"
+    const created = await resume(interrupt.id, answer)
     expect(created.status).toBe(201)
     const follow = (await created.json()).job
-    expect(follow).toMatchObject({ parentJobId: job.id, inputIds: inputs, artifactIds: job.artifactIds, hermesSessionId: job.hermesSessionId, instruction: "2027-05-24" })
+    expect(follow).toMatchObject({ parentJobId: job.id, inputIds: inputs, artifactIds: job.artifactIds, hermesSessionId: job.hermesSessionId, instruction: answer })
     await processNextJob(deps(new MockHermes()))
     expect(getJob(meetingId, follow.id).status).toBe("succeeded")
     expect(sent.get(follow.id)).toContain(question)
-    const replay = await resume(interrupt.id, "2027-05-24")
+    const replay = await resume(interrupt.id, answer)
     expect(replay.status).toBe(200)
     expect(await replay.json()).toMatchObject({ deduplicated: true, job: { id: follow.id } })
     expect((await resume(interrupt.id, "2027-05-25")).status).toBe(409)
@@ -365,6 +367,34 @@ describe("MOCK Hermes — durable agent jobs", () => {
     expect(request).toContain(`${second.instruction}\nyour previous reply:\n등록 마감일을 알려주세요.`)
     expect(request).toContain(`User prompt:\n${third.instruction}`)
     expect(getJob(meetingId, third.id).status).toBe("succeeded")
+  })
+
+  it("asks about rendered TBD before registering the DOCX unless the user accepts it", async () => {
+    const task = "calling_notice"
+    const mock = new MockHermes("no_output")
+    const createRun = mock.createRun.bind(mock)
+    mock.createRun = async (args) => {
+      const run = await createRun(args)
+      await renderLikeHermes(args.input, "notice.docx", { ...CALLING_NOTICE_TEST_DATA, meeting_kind: "==TBD==" })
+      return run
+    }
+    mock.getRun = async (runId) => ({ run_id: runId, status: "completed", output: "문서 작성을 완료했습니다." })
+
+    const { job } = createJob(meetingId, { task })
+    await processNextJob(deps(mock))
+    const pending = getJob(meetingId, job.id)
+    expect(pending.status).toBe("needs_clarification")
+    expect(pending.result?.clarifications[0].question).toContain("초안에 아래 TBD가 남았습니다")
+    expect(pending.result?.clarifications[0].question).toContain(ACCEPT_REMAINING_TBD)
+    expect(listDocuments(meetingId)).toHaveLength(0)
+
+    const { job: accepted } = createJob(meetingId, {
+      task, parentJobId: job.id,
+      resume: [{ interruptId: `${job.id}:clarification`, status: "resolved", payload: ACCEPT_REMAINING_TBD }],
+    })
+    await processNextJob(deps(mock))
+    expect(getJob(meetingId, accepted.id).status).toBe("succeeded")
+    expect(listDocuments(meetingId)).toHaveLength(1)
   })
 
   it("cancels queued jobs immediately and running jobs via Hermes stop", async () => {

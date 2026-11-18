@@ -17,7 +17,7 @@ import { HermesHttpError, MIN_JOB_TIMEOUT_SECONDS, type HermesClient, type Herme
 import { stageTemplate } from "../stage-templates.ts"
 import { buildHermesChecklistPayload, buildHermesWorkItemsPayload } from "../work-items.ts"
 import { clarificationAnswer, clarificationFor } from "./ag-ui.ts"
-import { AGENT_TASK_LABELS, AGENT_TASKS, FINAL_AGENDA_LIST_LABELS, NON_WG_HIDDEN_TASKS, STAGE_TEMPLATES, buildInput, buildInstructions, checkTaskPrompt, defaultTaskPrompt, readReply, type AgentTask, type FinalMessage, type RunRequest } from "./prompt.ts"
+import { ACCEPT_REMAINING_TBD, AGENT_TASK_LABELS, AGENT_TASKS, FINAL_AGENDA_LIST_LABELS, NON_WG_HIDDEN_TASKS, STAGE_TEMPLATES, buildInput, buildInstructions, checkTaskPrompt, defaultTaskPrompt, readReply, type AgentTask, type FinalMessage, type RunRequest } from "./prompt.ts"
 
 /**
  * 얇은 Hermes 경로의 상태 관리(인프라): 입력 파일, durable job, 산출물, 현재 문서.
@@ -534,7 +534,7 @@ export function collectMeetingCsvAgendaItems(meetingId: string): CsvAgendaEntry[
   return [...byNum.values()]
 }
 
-function registerArtifacts(job: AgentJob): AgentArtifact[] {
+function registerArtifacts(job: AgentJob, reviewTbd = false): { artifacts: AgentArtifact[]; remainingTbd: Set<string> } {
   const root = exchangeRoot()
   const dir = jobDir(root, job.id)
   const db = getDb()
@@ -542,6 +542,7 @@ function registerArtifacts(job: AgentJob): AgentArtifact[] {
   const templateId = STAGE_TEMPLATES[job.task]?.id ?? null
   const entry = verifiedTemplates(process.cwd()).find((t) => t.id === templateId)
   const docLinks = collectJobDocLinks(job)
+  const remainingTbd = new Set<string>()
   for (const name of listOutputs(root, job.id)) {
     if (existing.has(name)) continue
     let bytes: Uint8Array = new Uint8Array(readFileSync(path.join(dir, "outputs", name)))
@@ -550,7 +551,18 @@ function registerArtifacts(job: AgentJob): AgentArtifact[] {
     try {
       inspectZipEntries(bytes)
       bytes = finalizeDocx(bytes, { linkifyStyle: entry?.linkifyStyle, mergeColumnHeader: entry?.mergeColumnHeader, docLinks })
-      unresolved = [...new Set(docxText(bytes).join("\n").match(/\{\{[^}]*\}\}|\{\{|\}\}/g) ?? [])]
+      const paragraphs = docxText(bytes)
+      unresolved = [...new Set(paragraphs.join("\n").match(/\{\{[^}]*\}\}|\{\{|\}\}/g) ?? [])]
+      if (reviewTbd && !unresolved.length) {
+        const pending = paragraphs.filter((paragraph) => /\bTBD\b/i.test(paragraph))
+        if (pending.length) {
+          for (const paragraph of pending) {
+            const index = paragraph.search(/\bTBD\b/i)
+            remainingTbd.add(paragraph.slice(Math.max(0, index - 100), index + 103).trim())
+          }
+          continue
+        }
+      }
     } catch {
       readable = false
     }
@@ -561,19 +573,28 @@ function registerArtifacts(job: AgentJob): AgentArtifact[] {
     )
     event(job.id, "artifact", `${name} 등록 (미치환 ${unresolved.length})`)
   }
-  return getJobById(job.id).artifacts
+  return { artifacts: getJobById(job.id).artifacts, remainingTbd }
 }
 
 function settleFromRun(job: AgentJob, run: HermesRun) {
   const hermesInfo = { run_id: run.run_id, status: run.status, usage: run.usage, runtime: run.runtime, session_id: run.session_id }
   if (run.status === "completed") {
     const output = typeof run.output === "string" ? run.output : ""
-    const artifacts = registerArtifacts(job)
     const msg = readReply(output)
+    const acceptsTbd = job.instruction.split("\n").some((line) => line.trim() === ACCEPT_REMAINING_TBD)
+    const { artifacts, remainingTbd } = registerArtifacts(job, msg.status !== "failed" && !acceptsTbd)
     const result = { ...msg, hermes: hermesInfo }
     const bad = artifacts.filter((a) => !a.checks.readable || a.checks.unresolved.length > 0)
     if (bad.length) return finish(job.id, "failed", { error: `문서 파일 검사 실패(손상 또는 미치환 표시): ${bad.map((a) => a.fileName).join(", ")}`, result, resultRaw: output })
     if (msg.status === "failed") return finish(job.id, "failed", { error: msg.summary_ko, result, resultRaw: output })
+    if (remainingTbd.size > 0) {
+      const locations = [...remainingTbd].map((paragraph) => `• ${paragraph}`).join("\n")
+      const question = `초안에 아래 TBD가 남았습니다. 해당 항목의 값을 알려주세요. 모두 미정으로 둘 경우 답변에 “${ACCEPT_REMAINING_TBD}”를 한 줄로 입력해 주세요.\n\n${locations}`
+      return finish(job.id, "needs_clarification", {
+        result: { ...result, status: "needs_clarification", summary_ko: "초안에 추가 확인이 필요한 TBD가 남았습니다.", clarifications: [...msg.clarifications, { question }] },
+        resultRaw: output,
+      })
+    }
     // Files determine whether a document was produced. A plain-text question remains visible and can be answered.
     if (msg.status === "needs_clarification" || artifacts.length === 0) {
       return finish(job.id, "needs_clarification", { result, resultRaw: output })
