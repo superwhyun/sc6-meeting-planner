@@ -49,6 +49,7 @@ export const PUT = route<P>(async (req, { meetingId }) => {
     category: body.category,
     status: body.status,
     decisionNote: body.decisionNote,
+    outputNumberExcluded: body.outputNumberExcluded,
   })
   return NextResponse.json({ overview })
 })

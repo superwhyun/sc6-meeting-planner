@@ -25,6 +25,47 @@ async function render(id: string, patch: (data: Record<string, unknown>, ph: Pla
 
 const rowsOf = (bytes: Uint8Array) => Array.from(new PizZip(bytes).file("word/document.xml")!.asText().matchAll(/<w:tr[ >][\s\S]*?<\/w:tr>/g), (r) => Array.from(r[0].matchAll(/<w:t(?:\s[^>]*)?>([^<]*)<\/w:t>/g), (t) => t[1]).join(" "))
 
+describe("Meeting Minutes rendered with the filldoc CLI", { timeout: 30_000 }, () => {
+  it("keeps the writing instructions for every field in the template, not in the app prompt", async () => {
+    const ph = (await extractTemplate(process.cwd(), entry(STAGE_TEMPLATES.meeting_minutes.id).file)) as Array<Placeholder & { description?: string; fieldDescriptions?: Record<string, string> }>
+    for (const p of ph) {
+      if (p.isLoop) expect(Object.keys(p.fieldDescriptions ?? {}).sort(), p.key).toEqual([...p.fields!].sort())
+      else expect(p.description, p.key).toBeTruthy()
+    }
+  })
+
+  it("renders the N616 discussion and timetable as native Word tables", async () => {
+    const id = STAGE_TEMPLATES.meeting_minutes.id
+    const proposal = "Contribution N601 proposed adding an interoperability test. Following discussion of the scope and test conditions, the group developed output document N650."
+    const osd = "Contribution N603 proposed revisions to the study report. The group discussed the proposed wording and agreed to continue the work in OSD."
+    const bytes = await render(id, (data) => {
+      data["discussion-rows"] = [
+        { "discussion-reference": "N601, N602", "discussion-work-item": "PWI 11111 (REPORT)", "discussion-narrative": proposal },
+        { "discussion-reference": "N603", "discussion-work-item": "PWI 22222", "discussion-narrative": osd },
+      ]
+      data["timetable-annex"] = [{
+        "annex-title": "Annex A. Timetable (final)",
+        "minutes-timetable": [{
+          "timetable-date": "2027-06-07 (Mon)", "timetable-period": "AM", "timetable-session": "Session 1",
+          "timetable-time": "09:00–10:30", "timetable-purpose": "Opening and project discussion", "timetable-documents": "N601",
+        }],
+      }]
+    })
+    const header = "No. Work Item Discussion / Decisions"
+    expect(rowsOf(bytes)).toEqual([
+      header, `N601, N602 PWI 11111 (REPORT) ${proposal}`, `N603 PWI 22222 ${osd}`,
+      "Date &amp; Time Purpose Documents", "2027-06-07 (Mon) AM Session 1 09:00–10:30 Opening and project discussion N601",
+    ])
+    const body = docxText(bytes).join("\n")
+    expect(body).toMatch(/Welcome and Introductions[\s\S]*Discussion[\s\S]*PWI 11111[\s\S]*Future meetings[\s\S]*Review of Actions and Meeting Close[\s\S]*Annex A\. Timetable \(final\)/)
+    expect(body).not.toMatch(/Seongnam|N583|N614/)
+    expect(body).not.toContain("{{")
+    const xml = new PizZip(bytes).file("word/document.xml")!.asText()
+    expect(xml.match(/<w:tbl[ >]/g)).toHaveLength(2)
+    expect(rowsOf(await render(id, () => {}))).toEqual([header])
+  })
+})
+
 describe("agenda templates rendered with the filldoc CLI", { timeout: 30_000 }, () => {
   it("Final: contributions after each base document, Annex A/B with Date merged", async () => {
     const groups = ["joint_items", "active_items", "pwi_items"]

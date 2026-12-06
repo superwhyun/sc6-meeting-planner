@@ -218,6 +218,11 @@ const MIGRATIONS: string[] = [
   `
   ALTER TABLE meeting_contributions ADD COLUMN manual_no INTEGER;
   `,
+  `
+  ALTER TABLE agent_jobs ADD COLUMN generation_mode TEXT CHECK (generation_mode IN ('draft', 'final'));
+  ALTER TABLE agent_jobs ADD COLUMN draft_retry INTEGER NOT NULL DEFAULT 0;
+  `,
+  `ALTER TABLE meeting_work_items ADD COLUMN output_number_excluded INTEGER NOT NULL DEFAULT 0;`,
 ]
 
 const cache = globalThis as unknown as { __meetingWorkflowDb?: Map<string, Db> }

@@ -457,6 +457,26 @@ export function WorkItemDecisions({
     }
   }
 
+  async function setOutputNumberExcluded(item: Item, excluded: boolean) {
+    setBusy(true)
+    setErrorAt(null)
+    setItems((current) => current?.map((entry) => entry.id === item.id ? { ...entry, outputNumberExcluded: excluded } : entry) ?? null)
+    try {
+      const res = await api(`/api/meetings/${meetingId}/work-items`, {
+        method: "PUT",
+        json: { workItemId: item.id, outputNumberExcluded: excluded },
+      })
+      if (!res.ok) {
+        setItems((current) => current?.map((entry) => entry.id === item.id ? { ...entry, outputNumberExcluded: item.outputNumberExcluded } : entry) ?? null)
+        setErrorAt({ key: item.id, text: res.error })
+        return
+      }
+      await load()
+    } finally {
+      setBusy(false)
+    }
+  }
+
   const activeItems = items ?? []
   const pwis = activeItems.filter((i) => i.category === "pwi")
   const projects = activeItems.filter((i) => i.category !== "pwi")
@@ -472,6 +492,7 @@ export function WorkItemDecisions({
     const map: Record<string, string[]> = {}
     let cursor = parsedStart
     for (const item of activeItems) {
+      if (item.outputNumberExcluded) continue
       const iOutputs = outputsByItem(item.id)
       const iInputs = inputsByItem(item.id)
       if (iOutputs.length > 0) {
@@ -509,7 +530,7 @@ export function WorkItemDecisions({
     none: checklist.filter((c) => c.status === "none").length,
   }
 
-  const numbered = outputs.filter((c) => c.number)
+  const canDownloadOutputs = outputs.length > 0 && outputs.every((c) => c.number || c.outputNumberExcluded)
   const allocatedNums = [
     ...Object.values(effectiveByWorkItem).flat(),
     ...otherOutputs.map((c) => c.number).filter((x): x is string => Boolean(x)),
@@ -542,8 +563,20 @@ export function WorkItemDecisions({
   )
 
   const wiLabel = (i: Item) => `${i.shortId}${i.acronym ? ` (${i.acronym})` : ""}`
+  const outputNumberCheckbox = (item: Item) => (
+    <label className="inline-flex shrink-0 items-center gap-2 text-xs">
+      <input
+        type="checkbox"
+        aria-label={`${item.shortId} 산출문서 번호 제외`}
+        checked={item.outputNumberExcluded}
+        disabled={isDisabled || locked}
+        onChange={(event) => void setOutputNumberExcluded(item, event.currentTarget.checked)}
+      />
+      번호 제외
+    </label>
+  )
   const itemsWithOutputActivity = activeItems.filter(
-    (i) => inputsByItem(i.id).length > 0 || outputsByItem(i.id).length > 0 || (effectiveByWorkItem[i.id]?.length ?? 0) > 0,
+    (i) => i.outputNumberExcluded || inputsByItem(i.id).length > 0 || outputsByItem(i.id).length > 0 || (effectiveByWorkItem[i.id]?.length ?? 0) > 0,
   )
   const itemsWithoutOutputActivity = activeItems.filter((i) => !itemsWithOutputActivity.some((a) => a.id === i.id))
   const noInputPwis = pwis.filter((i) => inputsByItem(i.id).length === 0)
@@ -1159,12 +1192,12 @@ export function WorkItemDecisions({
                   ? `N${Math.min(...allocatedNums)} ~ N${Math.max(...allocatedNums)} (배정 ${allocatedNums.length}건 · 업로드 ${outputs.length}건)`
                   : ""}
                 {locked
-                  ? " · 고정됨: 이후 추가 등록분은 마지막 번호 다음 번호를 받습니다."
+                  ? " · 고정됨: 번호 제외를 변경하려면 고정을 먼저 풀어 주세요."
                   : !allocatedNums.length
                     ? "시작 결과문서 번호를 입력하면 기고서가 있는 Work Item부터 순서대로 결과문서 번호가 미리 배정됩니다."
                     : " · 기고서가 있는 Work Item에 번호가 미리 배정되며, ZIP 다운로드 시 파일명 앞에 번호(N###-)가 붙습니다."}
               </p>
-              {numbered.length && numbered.length === outputs.length ? (
+              {canDownloadOutputs ? (
                 <Button asChild variant="outline">
                   <a href={`/api/meetings/${meetingId}/contributions/download?kind=output`} download>
                     <Download className="mr-1 h-4 w-4" aria-hidden="true" />
@@ -1215,6 +1248,7 @@ export function WorkItemDecisions({
                               <span className="min-w-0 flex-1 break-words text-muted-foreground">
                                 {item.shortTitle}
                               </span>
+                              {outputNumberCheckbox(item)}
                             </div>
                             {itemInputs.length > 0 ? (
                               <div className="text-xs text-muted-foreground">
@@ -1288,6 +1322,7 @@ export function WorkItemDecisions({
                             <div className="min-w-0 text-sm">
                               <span className="font-semibold">{wiLabel(item)}</span>{" "}
                               <span className="text-muted-foreground">{item.shortTitle}</span>
+                              <div className="mt-1">{outputNumberCheckbox(item)}</div>
                               {errorFor(item.id)}
                             </div>
                             <DropZone

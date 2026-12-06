@@ -2,7 +2,7 @@ import { NextResponse } from "next/server"
 
 import { addInput, listInputs } from "@/lib/meeting-workflow/agent/jobs"
 import { checkInputFile, InputFileError } from "@/lib/meeting-workflow/agent/files"
-import { MAX_INPUT_BYTES, MAX_UPLOAD_FILES, MAX_UPLOAD_TOTAL_BYTES } from "@/lib/meeting-workflow/file-limits"
+import { MAX_INPUT_BYTES, MAX_UPLOAD_FILES, MAX_UPLOAD_TOTAL_BYTES, RESOLUTION_RECOMMENDATION_NOTE } from "@/lib/meeting-workflow/file-limits"
 import { parseId, route } from "@/lib/meeting-workflow/http"
 import { syncAgendaItemsFromCsv, WorkflowError } from "@/lib/meeting-workflow/service"
 
@@ -20,7 +20,9 @@ export const POST = route<P>(async (req, { meetingId }) => {
   if (declared > MAX_UPLOAD_TOTAL_BYTES + 256 * 1024) throw new WorkflowError(413, "업로드가 너무 큽니다")
   const form = await req.formData()
   const files = form.getAll("files").filter((f): f is File => f instanceof File)
+  const note = typeof form.get("note") === "string" ? String(form.get("note")) : ""
   if (files.length === 0 || files.length > MAX_UPLOAD_FILES) throw new WorkflowError(400, `파일을 1~${MAX_UPLOAD_FILES}개 첨부하세요`)
+  if (note === RESOLUTION_RECOMMENDATION_NOTE && files.length !== 1) throw new WorkflowError(400, "수정한 Recommendation DOCX는 하나만 올릴 수 있습니다.")
   if (files.reduce((sum, f) => sum + f.size, 0) > MAX_UPLOAD_TOTAL_BYTES) throw new WorkflowError(413, "한 번에 첨부할 파일의 총 크기는 50MB 이하여야 합니다")
   // Validate the whole batch before storing anything, so one bad file does not leave partial uploads.
   const prepared = []
@@ -33,7 +35,6 @@ export const POST = route<P>(async (req, { meetingId }) => {
     }
     prepared.push({ file, bytes })
   }
-  const note = typeof form.get("note") === "string" ? String(form.get("note")) : ""
   const added = []
   const csvTexts: string[] = []
   for (const { file, bytes } of prepared) {

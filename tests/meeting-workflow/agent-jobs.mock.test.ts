@@ -16,7 +16,7 @@ import { DELETE as inputDelete } from "../../app/api/meetings/[meetingId]/inputs
 import { DELETE as artifactDelete } from "../../app/api/meetings/[meetingId]/artifacts/[artifactId]/route.ts"
 import { DELETE as jobDelete } from "../../app/api/meetings/[meetingId]/agent-jobs/[jobId]/route.ts"
 import { GET as jobEvents } from "../../app/api/meetings/[meetingId]/agent-jobs/[jobId]/events/route.ts"
-import { POST as jobsPost } from "../../app/api/meetings/[meetingId]/agent-jobs/route.ts"
+import { GET as jobsGet, POST as jobsPost } from "../../app/api/meetings/[meetingId]/agent-jobs/route.ts"
 import { POST as createMeetingRoute } from "../../app/api/meetings/route.ts"
 import { exchangeRoot, outputDir } from "../../lib/meeting-workflow/agent/files.ts"
 import { HermesHttpError, type HermesClient, type HermesRun } from "../../lib/meeting-workflow/agent/hermes.ts"
@@ -26,7 +26,11 @@ import { updateMeeting } from "../../lib/meeting-workflow/service.ts"
 import { replaceStageTemplate, stageTemplate } from "../../lib/meeting-workflow/stage-templates.ts"
 import { ACCEPT_REMAINING_TBD, AGENT_TASKS, AGENT_TASK_LABELS, buildInput } from "../../lib/meeting-workflow/agent/prompt.ts"
 import { getDb } from "../../lib/meeting-workflow/db.ts"
+import { RESOLUTION_RECOMMENDATION_NOTE } from "../../lib/meeting-workflow/file-limits.ts"
+import { addContribution } from "../../lib/meeting-workflow/contributions.ts"
+import { extractTemplate } from "../../lib/meeting-workflow/filldoc-cli.ts"
 import { docxText } from "../../lib/meeting-workflow/render.ts"
+import { syncWorkItemsFromSheet, updateMeetingWorkItem } from "../../lib/meeting-workflow/work-items.ts"
 import { buildContributionsWorkbook } from "./fixtures/contributions-workbook.ts"
 import { CALLING_NOTICE_TEST_DATA } from "./fixtures/calling-notice-data.ts"
 import { ctx, freshDataDir, req, TEST_MEETING } from "./helpers.ts"
@@ -96,13 +100,50 @@ beforeEach(async () => {
   meetingId = (await res.json()).meeting.id
 })
 
-async function upload(name: string, bytes: Uint8Array) {
+async function upload(name: string, bytes: Uint8Array, note?: string) {
   const form = new FormData()
   form.append("files", new File([Buffer.from(bytes)], name))
+  if (note) form.append("note", note)
   return inputsPost(req(`/api/meetings/${meetingId}/inputs`, { method: "POST", form }), ctx({ meetingId }))
 }
 
 describe("MOCK Hermes — durable agent jobs", () => {
+  it("retries Minutes when a Work Item row omits numbers recorded elsewhere on the Minutes page", async () => {
+    const [item] = syncWorkItemsFromSheet(meetingId, { fetcher: () => [
+      ["Reference", "Document title", "Current stage"],
+      ["ISO/IEC PWI 11111", "Test report", "00.00"],
+    ] }).items
+    updateMeeting(meetingId, { contributionStartNo: "N601", outputStartNo: "N650" }, 1)
+    addContribution(meetingId, { workItemId: item.id, title: "Test contribution" }, "input.txt", Buffer.from("TEST input"))
+    addContribution(meetingId, { workItemId: item.id, title: "Revised text", kind: "output" }, "output.txt", Buffer.from("TEST output"))
+    updateMeetingWorkItem(meetingId, item.id, { decisionNote: "수정문을 회람하기로 함." })
+    const job = createJob(meetingId, { task: "meeting_minutes", generationMode: "draft" }).job
+    const label = item.acronym ? `${item.shortId} (${item.acronym})` : item.shortId
+
+    function mockMinutes(reference: string, narrative: string) {
+      const mock = new MockHermes("no_output")
+      const createRun = mock.createRun.bind(mock)
+      mock.createRun = async (args) => {
+        const p = parseRunInput(args.input)
+        const placeholders = await extractTemplate(process.cwd(), p.template) as Array<{ key: string; isLoop?: boolean }>
+        await renderLikeHermes(args.input, "minutes.docx", {
+          ...Object.fromEntries(placeholders.map((entry) => [entry.key, entry.isLoop ? [] : "TEST"])),
+          "discussion-rows": [{ "discussion-work-item": label, "discussion-reference": reference, "discussion-narrative": narrative }],
+        })
+        return createRun(args)
+      }
+      return mock
+    }
+
+    await processNextJob(deps(mockMinutes("—", "The group agreed to circulate the revised text (N650).")))
+    expect(sent.get(job.id)).toContain(`required Discussion rows (JSON):\n${JSON.stringify([{ label, inputNumbers: ["N601"], outputNumbers: ["N650"] }], null, 2)}`)
+    expect(sent.get(job.id)).not.toMatch(/"(?:projectEditorRegistry|liaisonRepresentatives)"/)
+    expect(getJob(meetingId, job.id)).toMatchObject({ status: "queued", draftRetry: true, artifacts: [] })
+
+    await processNextJob(deps(mockMinutes("N601", "The group agreed to circulate the revised text (N650).")))
+    expect(getJob(meetingId, job.id)).toMatchObject({ status: "succeeded", artifacts: [{ fileName: "minutes.docx" }] })
+  })
+
   it("upload → job → (mock) Hermes renders via filldoc → succeeded with verified artifact → automatically stored document", async () => {
     const up = await upload("TEST contributions.xlsx", buildContributionsWorkbook())
     expect(up.status).toBe(201)
@@ -192,6 +233,62 @@ describe("MOCK Hermes — durable agent jobs", () => {
     const refs = request(res.id).references as Array<{ name: string; path: string }>
     expect(refs.map((r) => r.name)).toEqual(["SC 6 resolution patterns"])
     expect(readFileSync(refs[0].path, "utf8")).toContain("Extension of the lifetime of the ongoing PWIs")
+  })
+
+  it("uses the uploaded Recommendations instead of generated ones and preserves the source of queued jobs", async () => {
+    const task = "draft_resolutions"
+    updateMeeting(meetingId, { meetingDecisions: { nextInterim: "Old checklist decision" } }, 1)
+    const editedDoc = (text: string) => {
+      const doc = new PizZip(readFileSync(stageTemplate("draft_recommendations").absPath))
+      doc.file("word/document.xml", `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>${text}</w:t></w:r></w:p></w:body></w:document>`)
+      return doc.generate({ type: "nodebuffer" })
+    }
+    const first = await upload("Edited.docx", editedDoc("First edited recommendation"), RESOLUTION_RECOMMENDATION_NOTE)
+    expect(first.status).toBe(201)
+    const firstId = (await first.json()).inputs[0].id
+    const submitResolution = () => jobsPost(req(`/api/meetings/${meetingId}/agent-jobs`, { method: "POST", body: { task } }), ctx({ meetingId }))
+    const firstJob = (await (await submitResolution()).json()).job
+    expect(firstJob).toMatchObject({ inputIds: [firstId], artifactIds: [] })
+
+    const rec = createJob(meetingId, { task: "draft_recommendations" }).job
+    const second = await upload("Edited again.docx", editedDoc("Second edited recommendation"), RESOLUTION_RECOMMENDATION_NOTE)
+    expect(second.status).toBe(201)
+    const secondId = (await second.json()).inputs[0].id
+    expect((await upload("Invalid.csv", Buffer.from("N number,Title\n612,Test"), RESOLUTION_RECOMMENDATION_NOTE)).status).toBe(400)
+    expect(listInputs(meetingId).filter(({ note }) => note === RESOLUTION_RECOMMENDATION_NOTE).map(({ id }) => id)).toEqual([secondId])
+
+    const mock = new MockHermes()
+    const createRun = mock.createRun.bind(mock)
+    mock.createRun = async (args) => {
+      expect(args.instructions).toContain("Do not add decisions from the checklist or other sources that the user omitted from this file")
+      return createRun(args)
+    }
+    expect(await processNextJob(deps(mock))).toBe(firstJob.id)
+    const older = request(firstJob.id)
+    expect(older.inputs).toEqual([])
+    expect(older.previous.map(({ name }) => name)).toEqual(["Edited.docx"])
+    expect(docxText(readFileSync(older.previous[0].path))).toContain("First edited recommendation")
+    expect(sent.get(firstJob.id)).not.toContain("Old checklist decision")
+    expect(sent.get(firstJob.id)).not.toContain("resolution checklist & contributions (JSON):")
+    expect(sent.get(firstJob.id)).toContain("업로드한 Recommendation DOCX의 권고")
+    const generatedResolution = getJob(meetingId, firstJob.id).artifacts[0]
+    const download = await artifactDownload(req(`/api/meetings/${meetingId}/artifacts/${generatedResolution.id}/download`), ctx({ meetingId, artifactId: generatedResolution.id }))
+    const wrongFile = await upload("Renamed Recommendation.docx", new Uint8Array(await download.arrayBuffer()), RESOLUTION_RECOMMENDATION_NOTE)
+    expect(wrongFile.status).toBe(400)
+    expect(await wrongFile.json()).toMatchObject({ error: expect.stringContaining("이미 생성된 Resolution") })
+    const editedResolution = await upload("Edited Resolution.docx", editedDoc("Resolution 6.7.1 Interim meeting"), RESOLUTION_RECOMMENDATION_NOTE)
+    expect(editedResolution.status).toBe(400)
+    expect(await editedResolution.json()).toMatchObject({ error: expect.stringContaining("Resolution 형식") })
+    expect(await processNextJob(deps(new MockHermes()))).toBe(rec.id)
+    const recDoc = getJob(meetingId, rec.id).artifacts[0]
+    const secondJob = (await (await submitResolution()).json()).job
+    expect(secondJob).toMatchObject({ inputIds: [secondId], artifactIds: [] })
+    await processNextJob(deps(mock))
+    expect(request(secondJob.id).previous.map(({ name }) => name)).toEqual(["Edited again.docx"])
+
+    const removed = await inputDelete(req(`/api/meetings/${meetingId}/inputs/${secondId}`, { method: "DELETE" }), ctx({ meetingId, inputId: secondId }))
+    expect(removed.status).toBe(200)
+    expect((await (await submitResolution()).json()).job).toMatchObject({ inputIds: [], artifactIds: [recDoc.id] })
   })
 
   it("sends the latest meeting/time/Zoom at run time and treats an updated timetable as a new request", async () => {
@@ -369,6 +466,57 @@ describe("MOCK Hermes — durable agent jobs", () => {
     expect(getJob(meetingId, third.id).status).toBe("succeeded")
   })
 
+  it("keeps all questions answerable when Hermes leaves an invalid DOCX", async () => {
+    const task = "calling_notice"
+    const { job } = createJob(meetingId, { task })
+    const mock = new MockHermes("no_output")
+    const questions = ["회의장 주소를 알려주세요.", "등록 마감일을 알려주세요."]
+    mock.getRun = async (runId) => {
+      const zip = new PizZip()
+      zip.file("word/document.xml", '<w:document><w:body><w:p><w:r><w:t>{{missing}}</w:t></w:r></w:p></w:body></w:document>')
+      writeFileSync(`${outputDir(job.id)}/invalid.docx`, zip.generate({ type: "nodebuffer" }))
+      const reply = { status: "needs_clarification", clarifications: [{ question: questions[0] }, questions[1], "", questions[0]] }
+      return { run_id: runId, status: "completed", output: "```JSON\n" + JSON.stringify(reply) + "\n```" }
+    }
+    await processNextJob(deps(mock))
+    const stored = getJob(meetingId, job.id)
+    expect(stored.status).toBe("needs_clarification")
+    expect(stored.error).toMatch(/문서 파일 검사 실패/)
+    expect(stored.result?.clarifications).toEqual(questions.map((question) => ({ question })))
+    expect(listDocuments(meetingId)).toEqual([])
+
+    // Earlier versions marked a response with questions and a bad artifact as failed.
+    getDb().prepare("UPDATE agent_jobs SET status = 'failed' WHERE id = ?").run(job.id)
+    const eventsPath = `/api/meetings/${meetingId}/agent-jobs/${job.id}/events`
+    const stream = await jobEvents(req(eventsPath), ctx({ meetingId, jobId: job.id }))
+    const events = (await stream.text()).trim().split("\n\n").map((frame) => EventSchemas.parse(JSON.parse(frame.slice(6))))
+    const end = events.at(-1)
+    if (end?.type !== "RUN_FINISHED") throw new Error("Expected an interrupt")
+    const [interrupt] = RunFinishedInterruptOutcomeSchema.parse(end.outcome).interrupts
+    expect(interrupt.message).toBe(questions.join("\n"))
+
+    // Enough newer rows to push the unanswered question out of the recent-job list.
+    getDb().prepare(`
+      WITH RECURSIVE sequence(n) AS (VALUES(1) UNION ALL SELECT n + 1 FROM sequence WHERE n < 100)
+      INSERT INTO agent_jobs (id, meeting_id, task, instruction, input_ids, status, request_hash,
+        idempotency_key, hermes_session_id, timeout_seconds, created_at, updated_at)
+      SELECT 'history-' || n, meeting_id, task, instruction, input_ids, 'cancelled', request_hash,
+        'history-' || n, hermes_session_id, timeout_seconds, created_at, updated_at
+      FROM sequence CROSS JOIN agent_jobs WHERE id = ?
+    `).run(job.id)
+    const overview = async () => (await (await jobsGet(req(`/api/meetings/${meetingId}/agent-jobs`), ctx({ meetingId }))).json())
+    const before = await overview()
+    expect(before.jobs).toHaveLength(100)
+    expect(before.jobs).not.toEqual(expect.arrayContaining([expect.objectContaining({ id: job.id })]))
+    expect(before.pendingClarifications).toMatchObject([{ jobId: job.id, clarification: { id: interrupt.id, message: interrupt.message } }])
+    const follow = createJob(meetingId, { task, parentJobId: job.id, resume: [{ interruptId: interrupt.id, status: "resolved", payload: "주소는 예시로 1번지, 등록 마감은 2027-05-24입니다." }] }).job
+    expect((await overview()).pendingClarifications).toEqual([])
+    await processNextJob(deps(new MockHermes()))
+    expect(getJob(meetingId, follow.id).status).toBe("succeeded")
+    expect(request(follow.id).previous).toEqual([])
+    expect(sent.get(follow.id)).toContain(questions.join("\n"))
+  })
+
   it("asks about rendered TBD before registering the DOCX unless the user accepts it", async () => {
     const task = "calling_notice"
     const mock = new MockHermes("no_output")
@@ -395,6 +543,53 @@ describe("MOCK Hermes — durable agent jobs", () => {
     await processNextJob(deps(mock))
     expect(getJob(meetingId, accepted.id).status).toBe("succeeded")
     expect(listDocuments(meetingId)).toHaveLength(1)
+  })
+
+  it("retries a question-only draft once, publishes its highlighted TBDs, and asks once when finalizing", async () => {
+    const task = "calling_notice"
+    const draft = createJob(meetingId, { task, generationMode: "draft" }).job
+    const ask = new MockHermes("no_output")
+    ask.getRun = async (runId) => ({ run_id: runId, status: "completed", output: JSON.stringify({
+      status: "needs_clarification", clarifications: ["회의 날짜를 알려주세요."],
+    }) })
+    await processNextJob(deps(ask))
+    const retried = getJob(meetingId, draft.id)
+    expect(retried).toMatchObject({ id: draft.id, status: "queued", draftRetry: true })
+    const render = new MockHermes("no_output")
+    const createRun = render.createRun.bind(render)
+    render.createRun = async (args) => {
+      expect((args as { instructions?: string }).instructions).toContain("The previous run ended without a DOCX.")
+      const run = await createRun(args)
+      await renderLikeHermes(args.input, "draft.docx", { ...CALLING_NOTICE_TEST_DATA, meeting_kind: "==TBD==" })
+      return run
+    }
+    render.getRun = ask.getRun
+    await processNextJob(deps(render))
+    expect(render.keys[0]).not.toBe(ask.keys[0])
+    expect(getJob(meetingId, draft.id).status).toBe("succeeded")
+    const [doc] = listDocuments(meetingId)
+    expect(doc.generationMode).toBe("draft")
+    expect(doc.checks.reviewItems?.some((item) => /\bTBD\b/.test(item))).toBe(true)
+    const downloaded = await artifactDownload(req(`/api/meetings/${meetingId}/artifacts/${doc.id}/download`), ctx({ meetingId, artifactId: doc.id }))
+    expect(new PizZip(Buffer.from(await downloaded.arrayBuffer())).file("word/document.xml")?.asText()).toMatch(/w:highlight w:val="yellow"/)
+
+    const finalRequest = { task, generationMode: "final", parentJobId: draft.id }
+    const final = createJob(meetingId, finalRequest).job
+    await processNextJob(deps(ask))
+    expect(getJob(meetingId, final.id).status).toBe("needs_clarification")
+    expect(request(final.id).previous.map(({ name }) => name)).toEqual(["draft.docx"])
+    expect(createJob(meetingId, finalRequest)).toMatchObject({ deduplicated: true, job: { id: final.id } })
+    const follow = createJob(meetingId, { task, parentJobId: final.id, resume: [
+      { interruptId: `${final.id}:clarification`, status: "resolved", payload: "날짜는 미정입니다." },
+    ] }).job
+    const deleteSource = await artifactDelete(req(`/api/meetings/${meetingId}/artifacts/${doc.id}`, { method: "DELETE" }), ctx({ meetingId, artifactId: doc.id }))
+    expect(deleteSource.status).toBe(409)
+    await processNextJob(deps(ask))
+    expect(request(follow.id).previous.map(({ name }) => name)).toEqual(["draft.docx"])
+    expect(getJob(meetingId, follow.id)).toMatchObject({ generationMode: "final", status: "failed", error: expect.stringContaining("회의 날짜를 알려주세요.") })
+    expect(listDocuments(meetingId).map(({ id }) => id)).toEqual([doc.id])
+    const overview = await jobsGet(req(`/api/meetings/${meetingId}/agent-jobs`), ctx({ meetingId }))
+    expect((await overview.json()).pendingClarifications).toEqual([])
   })
 
   it("cancels queued jobs immediately and running jobs via Hermes stop", async () => {

@@ -57,7 +57,7 @@ export function jobProgress(job: ProgressJob): JobProgress {
   let current: string
   let state: StepState = "active"
   switch (job.status) {
-    case "queued": current = "앞선 요청이 끝나기를 기다리고 있습니다"; break
+    case "queued": current = kinds.has("draft_retry") ? "초안 생성을 한 번 더 시도합니다" : "앞선 요청이 끝나기를 기다리고 있습니다"; reached = "queued"; break
     case "running": current = files.outputs.length ? `DOCX 초안을 만들었습니다: ${files.outputs.join(", ")} · Hermes가 결과를 검사·수정하고 있습니다` : kinds.has("submitted") ? "Hermes가 자료를 읽고 문서를 작성하고 있습니다" : "Hermes에 요청을 보내고 있습니다"; break
     case "succeeded": current = "문서 작성이 끝났습니다"; reached = "done"; state = "done"; break
     case "needs_clarification": current = "Hermes가 확인할 내용을 물었습니다. 아래 답변을 보고 이어서 요청하세요"; state = "question"; break

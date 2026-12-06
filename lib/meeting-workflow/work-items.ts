@@ -76,6 +76,7 @@ export type MeetingWorkItemView = StoredWorkItem & {
   pwi2YearStatus: Pwi2YearStatus
   meetingStatus: WorkItemMeetingStatus
   decisionNote: string
+  outputNumberExcluded: boolean
 }
 
 export type MeetingWorkItemsOverview = {
@@ -415,7 +416,7 @@ export function getMeetingWorkItemsOverview(meetingId: string): MeetingWorkItems
   const stored = (db
     .prepare("SELECT * FROM work_items WHERE group_key = ? ORDER BY row_order ASC")
     .all(groupKey) as Row[]).map(rowToStoredWorkItem)
-  const overlays = new Map<string, { category: WorkItemCategory; status: WorkItemMeetingStatus; decisionNote: string }>()
+  const overlays = new Map<string, { category: WorkItemCategory; status: WorkItemMeetingStatus; decisionNote: string; outputNumberExcluded: boolean }>()
   for (const r of db.prepare("SELECT * FROM meeting_work_items WHERE meeting_id = ?").all(meetingId) as Row[]) {
     overlays.set(String(r.work_item_id), {
       category: (WORK_ITEM_CATEGORIES as readonly string[]).includes(String(r.category))
@@ -425,6 +426,7 @@ export function getMeetingWorkItemsOverview(meetingId: string): MeetingWorkItems
         ? (String(r.status) as WorkItemMeetingStatus)
         : "",
       decisionNote: String(r.decision_note ?? ""),
+      outputNumberExcluded: r.output_number_excluded === 1,
     })
   }
   const assessmentDate = meeting.startDate || new Date().toISOString().slice(0, 10)
@@ -446,6 +448,7 @@ export function getMeetingWorkItemsOverview(meetingId: string): MeetingWorkItems
       pwi2YearStatus,
       meetingStatus: ov?.status ?? "",
       decisionNote: ov?.decisionNote ?? "",
+      outputNumberExcluded: ov?.outputNumberExcluded ?? false,
     }
   })
 
@@ -548,44 +551,58 @@ export function syncWorkItemsFromSheet(
 export function updateMeetingWorkItem(
   meetingId: string,
   workItemId: string,
-  patch: { category?: unknown; status?: unknown; decisionNote?: unknown },
+  patch: { category?: unknown; status?: unknown; decisionNote?: unknown; outputNumberExcluded?: unknown },
 ): MeetingWorkItemsOverview {
-  getMeeting(meetingId)
   const db = getDb()
-  const existing = db
-    .prepare("SELECT * FROM meeting_work_items WHERE meeting_id = ? AND work_item_id = ?")
-    .get(meetingId, workItemId) as Row | undefined
+  transaction(db, () => {
+    const meeting = getMeeting(meetingId)
+    const existing = db
+      .prepare("SELECT * FROM meeting_work_items WHERE meeting_id = ? AND work_item_id = ?")
+      .get(meetingId, workItemId) as Row | undefined
 
-  const category =
-    patch.category !== undefined
-      ? String(patch.category)
-      : String(existing?.category ?? "auto")
-  if (!(WORK_ITEM_CATEGORIES as readonly string[]).includes(category)) {
-    throw new WorkflowError(400, "유효하지 않은 안건 구분입니다")
-  }
+    const category =
+      patch.category !== undefined
+        ? String(patch.category)
+        : String(existing?.category ?? "auto")
+    if (!(WORK_ITEM_CATEGORIES as readonly string[]).includes(category)) {
+      throw new WorkflowError(400, "유효하지 않은 안건 구분입니다")
+    }
 
-  const status =
-    patch.status !== undefined
-      ? String(patch.status)
-      : String(existing?.status ?? "")
-  if (!(WORK_ITEM_MEETING_STATUSES as readonly string[]).includes(status)) {
-    throw new WorkflowError(400, "유효하지 않은 회의 상태입니다")
-  }
+    const status =
+      patch.status !== undefined
+        ? String(patch.status)
+        : String(existing?.status ?? "")
+    if (!(WORK_ITEM_MEETING_STATUSES as readonly string[]).includes(status)) {
+      throw new WorkflowError(400, "유효하지 않은 회의 상태입니다")
+    }
 
-  const decisionNote =
-    patch.decisionNote !== undefined
-      ? String(patch.decisionNote).trim().slice(0, 4000)
-      : String(existing?.decision_note ?? "")
+    const decisionNote =
+      patch.decisionNote !== undefined
+        ? String(patch.decisionNote).trim().slice(0, 4000)
+        : String(existing?.decision_note ?? "")
 
-  db.prepare(
-    `INSERT INTO meeting_work_items (meeting_id, work_item_id, category, status, decision_note, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?)
-     ON CONFLICT(meeting_id, work_item_id) DO UPDATE SET
-       category = excluded.category,
-       status = excluded.status,
-       decision_note = excluded.decision_note,
-       updated_at = excluded.updated_at`,
-  ).run(meetingId, workItemId, category, status, decisionNote, now())
+    const excluded = patch.outputNumberExcluded ?? (existing?.output_number_excluded === 1)
+    if (patch.outputNumberExcluded !== undefined) {
+      if (typeof patch.outputNumberExcluded !== "boolean") throw new WorkflowError(400, "산출문서 번호 제외 값은 true 또는 false여야 합니다.")
+      if (excluded !== (existing?.output_number_excluded === 1) && meeting.outputNumbersLocked) {
+        throw new WorkflowError(409, "번호 제외를 변경하려면 결과문서 번호 고정을 먼저 풀어 주세요.")
+      }
+      if (!db.prepare("SELECT 1 FROM work_items WHERE group_key = ? AND id = ?").get(normalizeGroupKey(meeting.group), workItemId)) {
+        throw new WorkflowError(404, "Work Item을 찾을 수 없습니다")
+      }
+    }
+
+    db.prepare(
+      `INSERT INTO meeting_work_items (meeting_id, work_item_id, category, status, decision_note, output_number_excluded, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(meeting_id, work_item_id) DO UPDATE SET
+         category = excluded.category,
+         status = excluded.status,
+         decision_note = excluded.decision_note,
+         output_number_excluded = excluded.output_number_excluded,
+         updated_at = excluded.updated_at`,
+    ).run(meetingId, workItemId, category, status, decisionNote, Number(excluded), now())
+  })
 
   return getMeetingWorkItemsOverview(meetingId)
 }
@@ -617,7 +634,7 @@ export function syncAgendaItemsFromWorkItems(meetingId: string): {
 export function buildHermesWorkItemsPayload(
   meetingId: string,
   opts?: { autoSync?: boolean },
-): Record<string, unknown> | null {
+) {
   // AG·AHG는 Work Item이 없다.
   if (meetingGroupType(getMeeting(meetingId)) !== "WG") return null
   let overview = getMeetingWorkItemsOverview(meetingId)
@@ -686,6 +703,7 @@ export function buildHermesWorkItemsPayload(
         .filter((c) => c.workItemId === i.id)
         .map((c) => ({ number: c.number, fileName: c.fileName, title: c.title, submitterName: c.submitterName, submitterEmail: c.submitterEmail, decisionNote: c.decisionNote })),
       assignedOutputNumbers: outputNumbersByWorkItem[i.id] ?? [],
+      outputNumberExcluded: i.outputNumberExcluded,
       outputDocuments: outputDocs
         .filter((c) => c.workItemId === i.id)
         .map((c) => ({ number: c.number, fileName: c.fileName, title: c.title })),
@@ -704,7 +722,7 @@ export function buildHermesWorkItemsPayload(
  * AG·AHG 회의 또는 Work Items 시트가 아직 없는 회의에서 Minutes 탭의 결의 체크리스트와
  * 그 밖의 기고서·결과문서를 Hermes(Minutes/Recommendations/Resolutions)에 전달하기 위한 payload.
  */
-export function buildHermesChecklistPayload(meetingId: string): Record<string, unknown> {
+export function buildHermesChecklistPayload(meetingId: string) {
   const meeting = getMeeting(meetingId)
   const groupKey = normalizeGroupKey(meeting.group)
   const liaison = getLiaisonSource(groupKey)

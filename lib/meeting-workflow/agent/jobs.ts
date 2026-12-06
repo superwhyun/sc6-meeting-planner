@@ -1,10 +1,12 @@
 import { createHash, randomUUID } from "node:crypto"
-import { readFileSync, rmSync } from "node:fs"
+import { mkdirSync, readFileSync, renameSync, rmSync } from "node:fs"
 import path from "node:path"
+
+import PizZip from "pizzip"
 
 import { REASONING_EFFORTS, meetingGroupType, type GroupType, type Meeting, type ReasoningEffort } from "../schemas.ts"
 import { getDb, transaction } from "../db.ts"
-import { docxText } from "../render.ts"
+import { docxText, visibleDocxParagraphs } from "../render.ts"
 import { WorkflowError, getMeeting } from "../service.ts"
 import { displayFileName, readStored, resolveStored, writeNewFile } from "../storage.ts"
 import { inspectZipEntries } from "../xlsx.ts"
@@ -16,8 +18,10 @@ import { verifiedTemplates } from "../template-registry.ts"
 import { HermesHttpError, MIN_JOB_TIMEOUT_SECONDS, type HermesClient, type HermesRun } from "./hermes.ts"
 import { stageTemplate } from "../stage-templates.ts"
 import { buildHermesChecklistPayload, buildHermesWorkItemsPayload } from "../work-items.ts"
-import { clarificationAnswer, clarificationFor } from "./ag-ui.ts"
-import { ACCEPT_REMAINING_TBD, AGENT_TASK_LABELS, AGENT_TASKS, FINAL_AGENDA_LIST_LABELS, NON_WG_HIDDEN_TASKS, STAGE_TEMPLATES, buildInput, buildInstructions, checkTaskPrompt, defaultTaskPrompt, readReply, type AgentTask, type FinalMessage, type RunRequest } from "./prompt.ts"
+import { RESOLUTION_RECOMMENDATION_NOTE } from "../file-limits.ts"
+import type { ChecklistItem } from "../resolution-checklist.ts"
+import { clarificationAnswer, clarificationFor, type PendingClarification } from "./ag-ui.ts"
+import { ACCEPT_REMAINING_TBD, UPLOADED_RECOMMENDATION_PROMPT, AGENT_TASK_LABELS, AGENT_TASKS, FINAL_AGENDA_LIST_LABELS, NON_WG_HIDDEN_TASKS, STAGE_TEMPLATES, buildInput, buildInstructions, checkTaskPrompt, defaultTaskPrompt, readReply, type AgentTask, type FinalMessage, type GenerationMode, type MinutesDiscussionRow, type RunRequest } from "./prompt.ts"
 
 /**
  * 얇은 Hermes 경로의 상태 관리(인프라): 입력 파일, durable job, 산출물, 현재 문서.
@@ -34,6 +38,29 @@ export const TERMINAL: JobStatus[] = ["succeeded", "needs_clarification", "faile
 // ---------------------------------------------------------------- inputs
 
 export type MeetingInput = { id: string; meetingId: string; originalName: string; ext: string; sha256: string; size: number; note: string; createdAt: string }
+const PREVIOUS_RESOLUTION_RECOMMENDATION_NOTE = "resolutions:recommendation:previous"
+
+function validateRecommendationSource(meetingId: string, bytes: Uint8Array) {
+  const isGeneratedResolution = getDb().prepare(
+    "SELECT 1 FROM agent_artifacts WHERE meeting_id = ? AND task = 'draft_resolutions' AND sha256 = ? LIMIT 1",
+  ).get(meetingId, sha256(bytes))
+  if (isGeneratedResolution) throw new WorkflowError(400, "이 파일은 이미 생성된 Resolution입니다. 수정한 Recommendation DOCX를 올리세요.")
+
+  let paragraphs: string[]
+  try {
+    paragraphs = docxText(bytes).map((line) => line.trim()).filter(Boolean)
+  } catch {
+    throw new WorkflowError(400, "Recommendation DOCX의 본문을 읽을 수 없습니다.")
+  }
+  if (!paragraphs.length) throw new WorkflowError(400, "Recommendation DOCX에 읽을 수 있는 본문이 없습니다.")
+  const title = /^(?:title\s*:\s*)?(?:proposed\s+)?(?:draft\s+)?resolutions\b/i
+  const numberedResolution = /^resolution\s+6\.(?:\d+|a)\.\d+/i
+  const recommendation = /^(?:title\s*:\s*)?(?:draft\s+)?recommendations\b|^recommendation\s+wg\s*\d+\.\d+/i
+  if (!paragraphs.some((line) => recommendation.test(line)) &&
+      (paragraphs.slice(0, 12).some((line) => title.test(line)) || paragraphs.some((line) => numberedResolution.test(line)))) {
+    throw new WorkflowError(400, "이 문서의 제목이나 항목 번호가 Resolution 형식입니다. 수정한 Recommendation DOCX를 올리세요.")
+  }
+}
 
 const rowToInput = (r: Row): MeetingInput => ({
   id: String(r.id),
@@ -47,22 +74,39 @@ const rowToInput = (r: Row): MeetingInput => ({
 })
 
 export function addInput(meetingId: string, originalName: string, bytes: Uint8Array, note = "", opts: { maxBytes?: number; allowedExts?: readonly string[] } = {}): MeetingInput {
-  getMeeting(meetingId)
+  const meeting = getMeeting(meetingId)
+  const recommendation = note === RESOLUTION_RECOMMENDATION_NOTE
+  if (recommendation && meetingGroupType(meeting) !== "WG") throw new WorkflowError(400, "수정한 Recommendation은 WG 회의에서 사용할 수 있습니다.")
   const name = displayFileName(originalName)
   let ext: string
   try {
-    ext = checkInputFile(name, bytes, opts.maxBytes, opts.allowedExts)
+    ext = checkInputFile(name, bytes, opts.maxBytes, recommendation ? ["docx"] : opts.allowedExts)
   } catch (e) {
     if (e instanceof InputFileError) throw new WorkflowError(400, e.message)
     throw e
   }
+  if (recommendation) validateRecommendationSource(meetingId, bytes)
   // Google Sheets exports keep ~1000 formatted-but-empty rows per sheet; store only rows with values.
   if (ext === "xlsx") bytes = trimXlsx(bytes).bytes
   const id = randomUUID()
   const rel = writeNewFile(["inputs", meetingId, `${id}.${ext}`], bytes)
-  getDb()
+  const db = getDb()
+  const insert = () => db
     .prepare("INSERT INTO meeting_inputs (id, meeting_id, original_name, ext, stored_rel_path, sha256, size, note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
     .run(id, meetingId, name, ext, rel, sha256(bytes), bytes.length, note.slice(0, 300), now())
+  try {
+    if (recommendation) {
+      transaction(db, () => {
+        // Keep earlier uploads available to jobs that already selected them.
+        db.prepare("UPDATE meeting_inputs SET note = ? WHERE meeting_id = ? AND note = ?")
+          .run(PREVIOUS_RESOLUTION_RECOMMENDATION_NOTE, meetingId, RESOLUTION_RECOMMENDATION_NOTE)
+        insert()
+      })
+    } else insert()
+  } catch (error) {
+    removeStored(rel)
+    throw error
+  }
   return getInput(meetingId, id)
 }
 
@@ -74,12 +118,25 @@ export function getInput(meetingId: string, id: string): MeetingInput {
 
 /** 대기 중·실행 중 요청이 쓰는 파일인지(직접 선택 또는 이어서 요청의 이전 산출물). */
 function usedByActiveJob(meetingId: string, kind: "input" | "artifact", id: string): boolean {
-  const active = getDb().prepare("SELECT input_ids, artifact_ids, parent_job_id FROM agent_jobs WHERE meeting_id = ? AND status IN ('queued', 'running')").all(meetingId) as Row[]
-  return active.some((r) => {
+  const db = getDb()
+  const active = db.prepare("SELECT input_ids, artifact_ids, parent_job_id FROM agent_jobs WHERE meeting_id = ? AND status IN ('queued', 'running')").all(meetingId) as Row[]
+  const directlyUsed = active.some((r) => {
     if (kind === "input") return (JSON.parse(String(r.input_ids)) as string[]).includes(id)
     if ((JSON.parse(String(r.artifact_ids ?? "[]")) as string[]).includes(id)) return true
-    return !!r.parent_job_id && !!getDb().prepare("SELECT 1 FROM agent_artifacts WHERE id = ? AND job_id = ?").get(id, String(r.parent_job_id))
+    return !!r.parent_job_id && !!db.prepare("SELECT 1 FROM agent_artifacts WHERE id = ? AND job_id = ?").get(id, String(r.parent_job_id))
   })
+  if (directlyUsed || kind === "input") return directlyUsed
+  // A resumed final run still reads the draft further up its request chain.
+  return !!db.prepare(`
+    WITH RECURSIVE ancestors(id) AS (
+      SELECT parent_job_id FROM agent_jobs
+      WHERE meeting_id = ? AND generation_mode = 'final' AND status IN ('queued', 'running') AND parent_job_id IS NOT NULL
+      UNION
+      SELECT j.parent_job_id FROM agent_jobs AS j JOIN ancestors AS a ON j.id = a.id WHERE j.parent_job_id IS NOT NULL
+    )
+    SELECT 1 FROM ancestors AS a JOIN agent_artifacts AS f ON f.job_id = a.id
+      JOIN agent_jobs AS j ON j.id = a.id WHERE j.generation_mode = 'draft' AND f.id = ?
+  `).get(meetingId, id)
 }
 
 function removeStored(rel: string) {
@@ -92,12 +149,16 @@ function removeStored(rel: string) {
 
 /** 첨부 파일 삭제. 진행 중인 요청이 쓰는 파일은 지우지 않는다. */
 export function deleteInput(meetingId: string, inputId: string) {
-  const r = getDb().prepare("SELECT stored_rel_path FROM meeting_inputs WHERE id = ? AND meeting_id = ?").get(inputId, meetingId) as Row | undefined
-  if (!r) throw new WorkflowError(404, "입력 파일을 찾을 수 없습니다")
-  if (usedByActiveJob(meetingId, "input", inputId)) throw new WorkflowError(409, "진행 중인 요청이 사용하는 파일은 삭제할 수 없습니다")
-  getDb().prepare("DELETE FROM meeting_contributions WHERE input_id = ? AND meeting_id = ?").run(inputId, meetingId)
-  getDb().prepare("DELETE FROM meeting_inputs WHERE id = ? AND meeting_id = ?").run(inputId, meetingId)
-  removeStored(String(r.stored_rel_path))
+  const db = getDb()
+  const storedPath = transaction(db, () => {
+    const row = db.prepare("SELECT stored_rel_path FROM meeting_inputs WHERE id = ? AND meeting_id = ?").get(inputId, meetingId) as Row | undefined
+    if (!row) throw new WorkflowError(404, "입력 파일을 찾을 수 없습니다")
+    if (usedByActiveJob(meetingId, "input", inputId)) throw new WorkflowError(409, "진행 중인 요청이 사용하는 파일은 삭제할 수 없습니다")
+    db.prepare("DELETE FROM meeting_contributions WHERE input_id = ? AND meeting_id = ?").run(inputId, meetingId)
+    db.prepare("DELETE FROM meeting_inputs WHERE id = ? AND meeting_id = ?").run(inputId, meetingId)
+    return String(row.stored_rel_path)
+  })
+  removeStored(storedPath)
 }
 
 /** 생성 문서 삭제. 진행 중인 요청이 쓰는 문서는 지우지 않는다. */
@@ -123,7 +184,12 @@ export function inputFile(meetingId: string, id: string) {
 
 // ---------------------------------------------------------------- jobs
 
-export type AgentArtifact = { id: string; jobId: string; task: string; fileName: string; sha256: string; size: number; templateId: string | null; checks: { unresolved: string[]; filldocRendered: boolean; readable: boolean }; createdAt: string }
+export type AgentArtifact = {
+  id: string; jobId: string; task: string; fileName: string; sha256: string; size: number; templateId: string | null
+  generationMode: GenerationMode | null
+  checks: { unresolved: string[]; filldocRendered: boolean; readable: boolean; reviewItems?: string[] }
+  createdAt: string
+}
 
 export type AgentJob = {
   id: string
@@ -131,6 +197,8 @@ export type AgentJob = {
   meetingSnapshot: Meeting | null
   task: AgentTask
   taskLabel: string
+  generationMode: GenerationMode | null
+  draftRetry: boolean
   instruction: string
   reasoningEffort: ReasoningEffort
   inputIds: string[]
@@ -165,6 +233,7 @@ function rowToArtifact(r: Row): AgentArtifact {
     sha256: String(r.sha256),
     size: Number(r.size),
     templateId: r.template_id ? String(r.template_id) : null,
+    generationMode: (r.generation_mode as GenerationMode | null) ?? null,
     checks: JSON.parse(String(r.checks)),
     createdAt: String(r.created_at),
   }
@@ -179,6 +248,8 @@ function rowToJob(r: Row): AgentJob {
     meetingSnapshot: r.meeting_snapshot ? JSON.parse(String(r.meeting_snapshot)) : null,
     task: r.task as AgentTask,
     taskLabel: AGENT_TASK_LABELS[r.task as AgentTask] ?? String(r.task),
+    generationMode: r.generation_mode as GenerationMode | null,
+    draftRetry: Number(r.draft_retry) === 1,
     instruction: String(r.instruction),
     reasoningEffort: (String(r.reasoning_effort ?? "") as ReasoningEffort),
     inputIds: JSON.parse(String(r.input_ids)),
@@ -200,7 +271,7 @@ function rowToJob(r: Row): AgentJob {
     startedAt: r.started_at ? String(r.started_at) : null,
     finishedAt: r.finished_at ? String(r.finished_at) : null,
     updatedAt: String(r.updated_at),
-    artifacts: (db.prepare("SELECT * FROM agent_artifacts WHERE job_id = ? ORDER BY created_at").all(id) as Row[]).map(rowToArtifact),
+    artifacts: (db.prepare("SELECT * FROM agent_artifacts WHERE job_id = ? ORDER BY created_at").all(id) as Row[]).map((artifact) => rowToArtifact({ ...artifact, generation_mode: r.generation_mode })),
     events: (db.prepare("SELECT at, kind, detail FROM agent_job_events WHERE job_id = ? ORDER BY at, rowid").all(id) as Row[]).map((e) => ({ at: String(e.at), kind: String(e.kind), detail: String(e.detail) })),
   }
 }
@@ -225,13 +296,37 @@ export function listJobs(meetingId: string): AgentJob[] {
   return (getDb().prepare("SELECT * FROM agent_jobs WHERE meeting_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 100").all(meetingId) as Row[]).map(rowToJob)
 }
 
-export type CreateJobInput = { task?: unknown; instruction?: unknown; reasoningEffort?: unknown; inputIds?: unknown; parentJobId?: unknown; repeat?: unknown; artifactIds?: unknown; resume?: unknown }
+export function listPendingClarifications(meetingId: string): PendingClarification[] {
+  const rows = getDb().prepare(`
+    SELECT id, task, status, result, error, created_at, generation_mode FROM agent_jobs
+    WHERE meeting_id = ?
+      AND status IN ('needs_clarification', 'failed')
+      AND id NOT IN (SELECT parent_job_id FROM agent_jobs WHERE meeting_id = ? AND parent_job_id IS NOT NULL)
+    ORDER BY created_at DESC, rowid DESC
+  `).all(meetingId, meetingId) as Row[]
+  return rows.flatMap((row) => {
+    const jobId = String(row.id)
+    const result = row.result ? JSON.parse(String(row.result)) : null
+    const generationMode = row.generation_mode as GenerationMode | null
+    const clarification = clarificationFor({ id: jobId, status: row.status as JobStatus, result, generationMode })
+    return clarification ? [{
+      jobId,
+      task: row.task as AgentTask,
+      generationMode,
+      createdAt: String(row.created_at),
+      error: row.error ? String(row.error) : null,
+      clarification,
+    }] : []
+  })
+}
+
+export type CreateJobInput = { task?: unknown; instruction?: unknown; reasoningEffort?: unknown; inputIds?: unknown; parentJobId?: unknown; repeat?: unknown; artifactIds?: unknown; resume?: unknown; generationMode?: unknown }
 
 /** Resolutions의 입력 문서: WG는 Recommendations, AG·AHG는 Meeting Minutes(최신 것). */
 export function resolutionsSource(meetingId: string, groupType: GroupType): { label: string; artifact: AgentArtifact | null } {
   const srcTask = groupType === "WG" ? "draft_recommendations" : "meeting_minutes"
-  const r = getDb().prepare("SELECT * FROM agent_artifacts WHERE meeting_id = ? AND task = ? ORDER BY created_at DESC LIMIT 1").get(meetingId, srcTask) as Row | undefined
-  return { label: groupType === "WG" ? "Recommendations" : "Meeting Minutes", artifact: r ? rowToArtifact(r) : null }
+  const artifact = listDocuments(meetingId).find((document) => document.task === srcTask) ?? null
+  return { label: groupType === "WG" ? "Recommendations" : "Meeting Minutes", artifact }
 }
 
 /**
@@ -246,9 +341,17 @@ export function createJob(meetingId: string, body: CreateJobInput, opts: { timeo
   const parent = body.parentJobId ? getJob(meetingId, String(body.parentJobId)) : null
   if (parent && parent.task !== task) throw new WorkflowError(400, "같은 단계의 작업에만 이어서 요청할 수 있습니다")
   if (parent && !TERMINAL.includes(parent.status)) throw new WorkflowError(409, "이전 작업이 아직 끝나지 않았습니다")
+  const requestedMode = body.generationMode
+  if (requestedMode != null && requestedMode !== "draft" && requestedMode !== "final") throw new WorkflowError(400, "문서 생성 방식이 올바르지 않습니다")
+  const generationMode = resuming ? parent?.generationMode ?? null : requestedMode ?? parent?.generationMode ?? null
+  const finalizing = generationMode === "final" && !resuming
+  if (finalizing && (parent?.generationMode !== "draft" || parent.status !== "succeeded" || !parent.artifacts.some(isUsableArtifact))) {
+    throw new WorkflowError(409, "확정본을 만들려면 먼저 초안을 생성하세요.")
+  }
+  const inheritSources = parent && (resuming || finalizing)
   const instruction = resuming
     ? parent && clarificationAnswer(parent, body.resume)
-    : typeof body.instruction === "string" ? body.instruction.trim() : defaultTaskPrompt(task, meetingGroupType(meeting))
+    : typeof body.instruction === "string" ? body.instruction.trim() : (finalizing ? parent?.instruction : undefined) ?? defaultTaskPrompt(task, meetingGroupType(meeting))
   if (instruction === null) throw new WorkflowError(400, "Hermes 추가 질문에 답변을 입력하세요")
   const problem = checkTaskPrompt(instruction)
   if (problem) throw new WorkflowError(400, problem)
@@ -269,31 +372,37 @@ export function createJob(meetingId: string, body: CreateJobInput, opts: { timeo
   if (meetingGroupType(meeting) !== "WG" && NON_WG_HIDDEN_TASKS.includes(task)) throw new WorkflowError(400, `${meetingGroupType(meeting)}에는 ${AGENT_TASK_LABELS[task]} 단계가 없습니다`)
   const template = stageTemplate(task, meetingGroupType(meeting))
   if (!template.ok) throw new WorkflowError(409, template.problem ?? "사용할 수 없는 템플릿입니다")
-  const inputIds = resuming && parent ? parent.inputIds : Array.isArray(body.inputIds) ? body.inputIds.map(String) : []
+  const recommendation = task === "draft_resolutions" && !inheritSources && meetingGroupType(meeting) === "WG"
+    ? db.prepare("SELECT id, stored_rel_path FROM meeting_inputs WHERE meeting_id = ? AND note = ?").get(meetingId, RESOLUTION_RECOMMENDATION_NOTE)
+    : undefined
+  const inputIds = inheritSources ? parent.inputIds : recommendation ? [String(recommendation.id)] : Array.isArray(body.inputIds) ? body.inputIds.map(String) : []
   if (inputIds.length > 20) throw new WorkflowError(400, "입력 파일은 20개까지 선택할 수 있습니다")
   const inputs = [...new Set(inputIds)].map((id) => getInput(meetingId, id))
+  if (recommendation) validateRecommendationSource(meetingId, readStored(String(recommendation.stored_rel_path)))
   if (task === "final_agenda" && meetingGroupType(meeting) === "WG") {
     // Final Agenda: [0] = WG 문서 목록 CSV, [1] = SC 문서 목록 CSV (순서 고정, 둘 다 필수)
     if (inputs.length !== 2) throw new WorkflowError(400, "Final Agenda는 WG 문서 목록 CSV와 SC 문서 목록 CSV를 모두 올려야 합니다")
     if (inputs.some((i) => i.ext !== "csv")) throw new WorkflowError(400, "Final Agenda 문서 목록은 CSV 파일만 사용할 수 있습니다")
   }
-  let artifactIds = resuming && parent ? parent.artifactIds : Array.isArray(body.artifactIds) ? [...new Set(body.artifactIds.map(String))] : []
-  if (task === "draft_resolutions" && !resuming) {
-    // Resolutions 입력 자동 첨부: WG는 최신 Recommendations, AG·AHG는 최신 Meeting Minutes
-    const src = resolutionsSource(meetingId, meetingGroupType(meeting))
-    if (!src.artifact) throw new WorkflowError(400, `먼저 ${src.label} 문서를 만드세요. Resolutions는 ${src.label} 문서를 바탕으로 작성합니다.`)
-    artifactIds = [src.artifact.id]
+  let artifactIds = inheritSources ? parent.artifactIds : Array.isArray(body.artifactIds) ? [...new Set(body.artifactIds.map(String))] : []
+  if (task === "draft_resolutions" && !inheritSources) {
+    artifactIds = []
+    if (!recommendation) {
+      const src = resolutionsSource(meetingId, meetingGroupType(meeting))
+      if (!src.artifact) throw new WorkflowError(400, `먼저 ${src.label} 문서를 만드세요. Resolutions는 ${src.label} 문서를 바탕으로 작성합니다.`)
+      artifactIds = [src.artifact.id]
+    }
   }
   if (artifactIds.length + inputs.length > 20) throw new WorkflowError(400, "첨부 파일은 20개까지 선택할 수 있습니다")
   const artifacts = artifactIds.map((id) => {
     const r = getDb().prepare("SELECT * FROM agent_artifacts WHERE id = ? AND meeting_id = ?").get(id, meetingId) as Row | undefined
-    if (!r) throw new WorkflowError(404, "첨부할 문서를 찾을 수 없습니다")
+    if (!r || !isUsableArtifact(rowToArtifact(r))) throw new WorkflowError(404, "첨부할 문서를 찾을 수 없습니다")
     return r
   })
   const CHECKLIST_TASKS: readonly AgentTask[] = ["meeting_minutes", "draft_recommendations", "draft_resolutions"]
-  const workItemsPayload = buildHermesWorkItemsPayload(meetingId)
-  const checklistPayload = !workItemsPayload && CHECKLIST_TASKS.includes(task) ? buildHermesChecklistPayload(meetingId) : null
-  const requestHash = sha256(JSON.stringify({ meetingId, meetingVersion: meeting.version, task, instruction, reasoningEffort, inputs: task === "final_agenda" ? inputs.map((i) => i.sha256) : inputs.map((i) => i.sha256).sort(), artifacts: artifacts.map((a) => a.sha256).sort(), parent: parent?.id ?? null, workItems: workItemsPayload, resolutionChecklist: checklistPayload }))
+  const workItemsPayload = recommendation ? null : buildHermesWorkItemsPayload(meetingId)
+  const checklistPayload = !recommendation && !workItemsPayload && CHECKLIST_TASKS.includes(task) ? buildHermesChecklistPayload(meetingId) : null
+  const requestHash = sha256(JSON.stringify({ meetingId, meetingVersion: meeting.version, task, ...(generationMode ? { generationMode } : {}), instruction, reasoningEffort, inputs: task === "final_agenda" ? inputs.map((i) => i.sha256) : inputs.map((i) => i.sha256).sort(), artifacts: artifacts.map((a) => a.sha256).sort(), parent: parent?.id ?? null, workItems: workItemsPayload, resolutionChecklist: checklistPayload }))
   return transaction(db, () => {
     const replay = previousAnswer()
     if (replay) return replay
@@ -302,15 +411,22 @@ export function createJob(meetingId: string, body: CreateJobInput, opts: { timeo
     if (unknown) throw new WorkflowError(409, "같은 요청의 이전 실행 결과를 알 수 없습니다(unknown_execution). 먼저 그 작업을 확인 처리하세요.")
     const reusable = same.find((r) => ["queued", "running"].includes(String(r.status)))
     if (reusable && body.repeat !== true) return { job: rowToJob(reusable), deduplicated: true }
+    if (finalizing) {
+      const waiting = same.find((row) => row.status === "needs_clarification" && !db.prepare(
+        "SELECT 1 FROM agent_jobs WHERE meeting_id = ? AND parent_job_id = ? LIMIT 1",
+      ).get(meetingId, String(row.id)))
+      if (waiting) return { job: rowToJob(waiting), deduplicated: true }
+    }
     const id = randomUUID()
+    if (recommendation) getInput(meetingId, String(recommendation.id))
     const ts = now()
     const sameModel = parent && (parent.meetingSnapshot?.model ?? "") === meeting.model && (parent.meetingSnapshot?.modelProvider ?? "") === meeting.modelProvider
     const session = sameModel && parent ? parent.hermesSessionId : `mw-${meetingId.slice(0, 8)}-${task}-${id.slice(0, 8)}`
     const timeout = Math.max(opts.timeoutSeconds ?? MIN_JOB_TIMEOUT_SECONDS, 1)
     db.prepare(
-      `INSERT INTO agent_jobs (id, meeting_id, meeting_snapshot, task, instruction, reasoning_effort, input_ids, artifact_ids, parent_job_id, status, request_hash, idempotency_key, hermes_session_id, timeout_seconds, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?)`,
-    ).run(id, meetingId, JSON.stringify(meeting), task, instruction, reasoningEffort, JSON.stringify(inputs.map((i) => i.id)), JSON.stringify(artifactIds), parent?.id ?? null, requestHash, `mw-job-${id}`, session, timeout, ts, ts)
+      `INSERT INTO agent_jobs (id, meeting_id, meeting_snapshot, task, generation_mode, instruction, reasoning_effort, input_ids, artifact_ids, parent_job_id, status, request_hash, idempotency_key, hermes_session_id, timeout_seconds, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?)`,
+    ).run(id, meetingId, JSON.stringify(meeting), task, generationMode, instruction, reasoningEffort, JSON.stringify(inputs.map((i) => i.id)), JSON.stringify(artifactIds), parent?.id ?? null, requestHash, `mw-job-${id}`, session, timeout, ts, ts)
     event(id, "queued", `작업 등록 (${AGENT_TASK_LABELS[task]}, 입력 ${inputs.length}개${reasoningEffort ? `, reasoning: ${reasoningEffort}` : ""})`)
     return { job: getJob(meetingId, id), deduplicated: false }
   })
@@ -410,7 +526,16 @@ export function artifactFile(meetingId: string, artifactId: string) {
 
 export function listDocuments(meetingId: string): AgentArtifact[] {
   getMeeting(meetingId)
-  return (getDb().prepare("SELECT * FROM agent_artifacts WHERE meeting_id = ? ORDER BY created_at DESC").all(meetingId) as Row[]).map(rowToArtifact)
+  const rows = getDb().prepare(`
+    SELECT a.*, j.generation_mode FROM agent_artifacts AS a JOIN agent_jobs AS j ON j.id = a.job_id
+    WHERE a.meeting_id = ? AND (j.generation_mode IS NULL OR j.status = 'succeeded')
+    ORDER BY a.created_at DESC, a.rowid DESC
+  `).all(meetingId) as Row[]
+  return rows.map(rowToArtifact).filter(isUsableArtifact)
+}
+
+function isUsableArtifact(artifact: AgentArtifact): boolean {
+  return artifact.checks.readable && artifact.checks.unresolved.length === 0
 }
 
 // ---------------------------------------------------------------- worker
@@ -457,43 +582,88 @@ function runRequest(job: AgentJob): RunRequest {
     : latestMeeting
   const { id: _id, version: _v, createdAt: _c, updatedAt: _u, ...meetingFields } = meeting
   const noAttach = job.task === "draft_agenda"
-  const inputs = noAttach ? [] : job.inputIds.map((iid) => {
-    const r = getDb().prepare("SELECT original_name, stored_rel_path FROM meeting_inputs WHERE id = ? AND meeting_id = ?").get(iid, job.meetingId) as Row
-    return { name: String(r.original_name), path: resolveStored(String(r.stored_rel_path)) }
-  }).map((f, idx) => job.task === "final_agenda" && meetingGroupType(meeting) === "WG" ? { ...f, name: `${FINAL_AGENDA_LIST_LABELS[idx] ?? "attachment"} — ${f.name}` } : f)
-  const previous: Array<{ name: string; path: string }> = []
-  const artifactIds = noAttach ? [] : [...job.artifactIds, ...(job.parentJobId ? getJobById(job.parentJobId).artifacts.map((a) => a.id) : [])]
-  for (const id of [...new Set(artifactIds)]) {
-    const r = getDb().prepare("SELECT file_name, stored_rel_path FROM agent_artifacts WHERE id = ? AND meeting_id = ?").get(id, job.meetingId) as Row | undefined
-    if (!r) throw new WorkflowError(404, "첨부 문서를 찾을 수 없습니다")
-    previous.push({ name: String(r.file_name), path: resolveStored(String(r.stored_rel_path)) })
-  }
-  const template = stageTemplate(job.task, meetingGroupType(meeting))
-  if (!template.ok) throw new WorkflowError(409, `${template.fileName}: ${template.problem ?? "사용할 수 없는 템플릿"}`)
-  const previousRequests: NonNullable<RunRequest["previousRequests"]> = []
+  const sourceInputs = noAttach ? [] : job.inputIds.map((id) => {
+    const row = getDb().prepare("SELECT original_name, stored_rel_path, note FROM meeting_inputs WHERE id = ? AND meeting_id = ?").get(id, job.meetingId)
+    if (!row) throw new WorkflowError(404, "입력 파일을 찾을 수 없습니다")
+    return { file: { name: String(row.original_name), path: resolveStored(String(row.stored_rel_path)) }, note: row.note }
+  })
+  const recommendation = job.task === "draft_resolutions" && job.artifactIds.length === 0
+    ? sourceInputs.find(({ note }) => note === RESOLUTION_RECOMMENDATION_NOTE || note === PREVIOUS_RESOLUTION_RECOMMENDATION_NOTE)
+    : undefined
+  if (recommendation) validateRecommendationSource(job.meetingId, readFileSync(recommendation.file.path))
+  const inputs = sourceInputs.filter((source) => source !== recommendation).map(({ file }, idx) =>
+    job.task === "final_agenda" && meetingGroupType(meeting) === "WG" ? { ...file, name: `${FINAL_AGENDA_LIST_LABELS[idx] ?? "attachment"} — ${file.name}` } : file)
+  const parents: AgentJob[] = []
   let parentId = job.parentJobId
   while (parentId) {
     const parent = getJob(job.meetingId, parentId)
-    previousRequests.push({ instruction: parent.instruction, reply: clarificationFor(parent)?.message ?? parent.result?.summary_ko ?? "" })
+    parents.push(parent)
     parentId = parent.parentJobId
   }
-  previousRequests.reverse()
-  const workItems = buildHermesWorkItemsPayload(job.meetingId)
+  const previous = recommendation ? [recommendation.file] : []
+  const sourceDraft = job.generationMode === "final" ? parents.find((parent) => parent.generationMode === "draft") : undefined
+  const parentArtifacts = sourceDraft?.artifacts ?? (noAttach ? [] : parents[0]?.artifacts ?? [])
+  const artifactIds = noAttach || recommendation ? [] : [...job.artifactIds, ...parentArtifacts.map((artifact) => artifact.id)]
+  for (const id of [...new Set(artifactIds)]) {
+    const r = getDb().prepare("SELECT * FROM agent_artifacts WHERE id = ? AND meeting_id = ?").get(id, job.meetingId) as Row | undefined
+    if (!r) throw new WorkflowError(404, "첨부 문서를 찾을 수 없습니다")
+    if (isUsableArtifact(rowToArtifact(r))) previous.push({ name: String(r.file_name), path: resolveStored(String(r.stored_rel_path)) })
+  }
+  const template = stageTemplate(job.task, meetingGroupType(meeting))
+  if (!template.ok) throw new WorkflowError(409, `${template.fileName}: ${template.problem ?? "사용할 수 없는 템플릿"}`)
+  const previousRequests = parents.reverse().map((parent) => ({ instruction: parent.instruction, reply: clarificationFor(parent)?.message ?? parent.result?.summary_ko ?? "" }))
+  const workItems = recommendation ? null : buildHermesWorkItemsPayload(job.meetingId)
+  const minutesTemplate = job.task === "meeting_minutes" ? docxText(readFileSync(template.absPath)).join("\n") : ""
+  const requiredMinutesDiscussionRows = minutesTemplate.includes("{{#discussion-rows}}")
+    ? savedMinutesDiscussionRows(job) ?? (workItems?.items ?? []).flatMap((item) => {
+        const inputsWithNotes = item.inputContributions.filter((input) => input.decisionNote.trim())
+        const outputNumbers = item.outputNumberExcluded ? [] : item.outputDocuments.flatMap((doc) => doc.number ? [doc.number] : [])
+        if (!item.decisionNote.trim() && !inputsWithNotes.length && !outputNumbers.length) return []
+        const inputs = item.decisionNote.trim() || !inputsWithNotes.length ? item.inputContributions : inputsWithNotes
+        const label = item.acronym ? `${item.shortId} (${item.acronym})` : item.shortId
+        return [{ label: normalizeMinutesText(label || item.reference), inputNumbers: inputs.flatMap((input) => input.number ? [input.number] : []), outputNumbers }]
+      })
+    : undefined
+  const previousMinutesHeadings = minutesTableHeadings(job)
+  const requiredMinutesTableHeadings = workItems && minutesTemplate.includes("{{#work-item-discussions}}")
+    ? previousMinutesHeadings.length ? previousMinutesHeadings : workItems.items
+        .filter((item) => item.decisionNote.trim() || item.inputContributions.some((input) => input.decisionNote.trim()))
+        .map((item) => `${item.shortId} — ${item.shortTitle || item.title}`.replace(/\s+/g, " ").trim())
+    : []
   const checklistTasks: readonly AgentTask[] = ["meeting_minutes", "draft_recommendations", "draft_resolutions"]
-  const resolutionChecklist = !workItems && checklistTasks.includes(job.task) ? buildHermesChecklistPayload(job.meetingId) : null
+  const resolutionChecklist = !recommendation && !workItems && checklistTasks.includes(job.task) ? buildHermesChecklistPayload(job.meetingId) : null
+  const minutesChecklist = (entries: ChecklistItem[]) => entries.filter((entry) =>
+    entry.status === "filled" || (entry.key !== "projectEditors" && entry.key !== "liaisonReps"),
+  )
   return {
     jobId: job.id,
     task: job.task,
-    instruction: job.instruction,
-    meeting: meetingFields,
-    ...(workItems ? { workItems } : {}),
-    ...(resolutionChecklist ? { resolutionChecklist } : {}),
+    instruction: recommendation && job.instruction === defaultTaskPrompt(job.task, "WG") ? UPLOADED_RECOMMENDATION_PROMPT : job.instruction,
+    meeting: recommendation ? {
+      name: meeting.name, committee: meeting.committee, group: meeting.group, groupType: meeting.groupType,
+      startDate: meeting.startDate, endDate: meeting.endDate, country: meeting.country, city: meeting.city,
+      venue: meeting.venue, convenor: meeting.convenor, docNumber: meeting.docNumber,
+    } : meetingFields,
+    ...(workItems ? { workItems: requiredMinutesDiscussionRows ? {
+      ...workItems,
+      projectEditorRegistry: undefined,
+      liaisonRepresentatives: undefined,
+      resolutionChecklist: minutesChecklist(workItems.resolutionChecklist),
+    } : workItems } : {}),
+    ...(resolutionChecklist ? { resolutionChecklist: requiredMinutesDiscussionRows ? {
+      ...resolutionChecklist,
+      liaisonRepresentatives: undefined,
+      resolutionChecklist: minutesChecklist(resolutionChecklist.resolutionChecklist),
+    } : resolutionChecklist } : {}),
     inputs,
     previous,
+    usesUploadedRecommendation: Boolean(recommendation),
+    requiredMinutesDiscussionRows,
+    requiredMinutesTableHeadings,
     ...(job.task === "draft_recommendations" || job.task === "draft_resolutions" ? { references: [{ name: "SC 6 resolution patterns", path: path.join(process.cwd(), "template", "meeting-workflow", "reference", "sc6-resolution-patterns.md") }] } : {}),
     template: { name: template.fileName, path: template.absPath },
     outputDir: outputDir(job.id),
-    previousRequests,
+    previousRequests: recommendation ? [] : previousRequests,
   }
 }
 
@@ -534,7 +704,45 @@ export function collectMeetingCsvAgendaItems(meetingId: string): CsvAgendaEntry[
   return [...byNum.values()]
 }
 
-function registerArtifacts(job: AgentJob, reviewTbd = false): { artifacts: AgentArtifact[]; remainingTbd: Set<string> } {
+function minutesTableHeadings(job: AgentJob): string[] {
+  return job.events.filter((entry) => entry.kind === "minutes_table_heading").map((entry) => entry.detail)
+}
+
+const normalizeMinutesText = (text: string) => text.replace(/\s+/g, " ").trim()
+
+function savedMinutesDiscussionRows(job: AgentJob): MinutesDiscussionRow[] | undefined {
+  if (!job.events.some((entry) => entry.kind === "minutes_discussion_table")) return undefined
+  return job.events.filter((entry) => entry.kind === "minutes_discussion_row")
+    .map((entry) => JSON.parse(entry.detail) as MinutesDiscussionRow)
+}
+
+function hasMinutesDiscussionRows(bytes: Uint8Array, required: MinutesDiscussionRow[]): boolean {
+  const xml = new PizZip(bytes).file("word/document.xml")!.asText()
+  // 표 머리글·열 위치는 템플릿이 정한다. 여기서는 label과 같은 칸이 있는 표 행에 필요한 N번호가 모두 있는지만 본다.
+  const rows = Array.from(xml.matchAll(/<w:tr[ >][\s\S]*?<\/w:tr>/g), ([row]) =>
+    Array.from(row.matchAll(/<w:tc[ >][\s\S]*?<\/w:tc>/g), ([cell]) =>
+      normalizeMinutesText(visibleDocxParagraphs(cell.replace(/<w:(?:br|tab)\b[^>]*\/>/g, "<w:t> </w:t>")).join(" ")),
+    ),
+  )
+  const numbers = (text: string) => new Set(text.toUpperCase().match(/\bN\s*\d+\b/g)?.map((number) => number.replace(/\s/g, "")))
+  return required.every(({ label, inputNumbers, outputNumbers }) => {
+    const matching = rows.filter((cells) => cells.includes(label) && cells.some((cell) => cell && cell !== label))
+    const found = numbers(matching.flat().join(" "))
+    return matching.length > 0 &&
+      [...inputNumbers, ...outputNumbers].every((number) => found.has(number.toUpperCase().replace(/\s/g, "")))
+  })
+}
+
+function hasMinutesTables(bytes: Uint8Array, paragraphs: string[], headings: string[]): boolean {
+  const visible = new Set(paragraphs.map(normalizeMinutesText))
+  if (headings.some((heading) => !visible.has(heading))) return false
+  const xml = new PizZip(bytes).file("word/document.xml")!.asText()
+  const discussionTables = [...xml.matchAll(/<w:tbl[ >][\s\S]*?<\/w:tbl>/g)]
+    .filter(([table]) => /<w:tr[ >][\s\S]*?<\/w:tr>[\s\S]*?<w:tr[ >]/.test(table))
+  return discussionTables.length >= headings.length
+}
+
+function registerArtifacts(job: AgentJob, reviewTbd = false): { artifacts: AgentArtifact[]; remainingTbd: Set<string>; missingMinutesTables: boolean } {
   const root = exchangeRoot()
   const dir = jobDir(root, job.id)
   const db = getDb()
@@ -543,37 +751,53 @@ function registerArtifacts(job: AgentJob, reviewTbd = false): { artifacts: Agent
   const entry = verifiedTemplates(process.cwd()).find((t) => t.id === templateId)
   const docLinks = collectJobDocLinks(job)
   const remainingTbd = new Set<string>()
+  const requiredHeadings = minutesTableHeadings(job)
+  const requiredDiscussionRows = savedMinutesDiscussionRows(job)
+  let missingMinutesTables = false
   for (const name of listOutputs(root, job.id)) {
     if (existing.has(name)) continue
     let bytes: Uint8Array = new Uint8Array(readFileSync(path.join(dir, "outputs", name)))
     let readable = true
     let unresolved: string[] = []
+    let missingTables = false
+    const reviewItems = new Set<string>()
     try {
       inspectZipEntries(bytes)
       bytes = finalizeDocx(bytes, { linkifyStyle: entry?.linkifyStyle, mergeColumnHeader: entry?.mergeColumnHeader, docLinks })
       const paragraphs = docxText(bytes)
       unresolved = [...new Set(paragraphs.join("\n").match(/\{\{[^}]*\}\}|\{\{|\}\}/g) ?? [])]
-      if (reviewTbd && !unresolved.length) {
-        const pending = paragraphs.filter((paragraph) => /\bTBD\b/i.test(paragraph))
-        if (pending.length) {
-          for (const paragraph of pending) {
-            const index = paragraph.search(/\bTBD\b/i)
-            remainingTbd.add(paragraph.slice(Math.max(0, index - 100), index + 103).trim())
-          }
+      missingTables = requiredDiscussionRows
+        ? !hasMinutesDiscussionRows(bytes, requiredDiscussionRows)
+        : requiredHeadings.length > 0 && !hasMinutesTables(bytes, paragraphs, requiredHeadings)
+      if (!missingTables && (reviewTbd || job.generationMode) && !unresolved.length) {
+        for (const paragraph of paragraphs) {
+          const index = paragraph.search(/\bTBD\b/i)
+          if (index >= 0) reviewItems.add(paragraph.slice(Math.max(0, index - 100), index + 103).trim())
+        }
+        if (reviewTbd && reviewItems.size) {
+          for (const item of reviewItems) remainingTbd.add(item)
           continue
         }
       }
     } catch {
       readable = false
     }
+    if (missingTables) {
+      const rejectedDir = path.join(dir, "rejected")
+      mkdirSync(rejectedDir, { recursive: true, mode: 0o700 })
+      renameSync(path.join(dir, "outputs", name), path.join(rejectedDir, `${randomUUID()}-${name}`))
+      missingMinutesTables = true
+      event(job.id, "minutes_tables_missing", "회의록 논의 표에 필요한 행이나 문서 번호가 빠져 등록하지 않았습니다.")
+      continue
+    }
     const id = randomUUID()
     const rel = writeNewFile(["artifacts", job.meetingId, `${id}.docx`], bytes)
     db.prepare("INSERT INTO agent_artifacts (id, job_id, meeting_id, task, file_name, stored_rel_path, sha256, size, template_id, checks, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").run(
-      id, job.id, job.meetingId, job.task, name, rel, sha256(bytes), bytes.length, templateId, JSON.stringify({ unresolved, readable }), now(),
+      id, job.id, job.meetingId, job.task, name, rel, sha256(bytes), bytes.length, templateId, JSON.stringify({ unresolved, readable, ...(reviewItems.size ? { reviewItems: [...reviewItems] } : {}) }), now(),
     )
     event(job.id, "artifact", `${name} 등록 (미치환 ${unresolved.length})`)
   }
-  return { artifacts: getJobById(job.id).artifacts, remainingTbd }
+  return { artifacts: getJobById(job.id).artifacts, remainingTbd, missingMinutesTables }
 }
 
 function settleFromRun(job: AgentJob, run: HermesRun) {
@@ -582,21 +806,55 @@ function settleFromRun(job: AgentJob, run: HermesRun) {
     const output = typeof run.output === "string" ? run.output : ""
     const msg = readReply(output)
     const acceptsTbd = job.instruction.split("\n").some((line) => line.trim() === ACCEPT_REMAINING_TBD)
-    const { artifacts, remainingTbd } = registerArtifacts(job, msg.status !== "failed" && !acceptsTbd)
+    const { artifacts, remainingTbd, missingMinutesTables } = registerArtifacts(job, job.generationMode === null && msg.status !== "failed" && !acceptsTbd)
+    const tableError = missingMinutesTables || job.events.some((entry) => entry.kind === "minutes_tables_missing")
+      ? "회의록 논의 표에 필요한 행이나 문서 번호가 빠졌습니다. 문서 생성을 다시 시도하세요." : null
     const result = { ...msg, hermes: hermesInfo }
-    const bad = artifacts.filter((a) => !a.checks.readable || a.checks.unresolved.length > 0)
-    if (bad.length) return finish(job.id, "failed", { error: `문서 파일 검사 실패(손상 또는 미치환 표시): ${bad.map((a) => a.fileName).join(", ")}`, result, resultRaw: output })
-    if (msg.status === "failed") return finish(job.id, "failed", { error: msg.summary_ko, result, resultRaw: output })
+    const bad = artifacts.filter((artifact) => !isUsableArtifact(artifact))
+    const artifactError = bad.length ? `문서 파일 검사 실패(손상 또는 미치환 표시): ${bad.map((artifact) => artifact.fileName).join(", ")}` : null
+    if (job.generationMode === "draft") {
+      if (artifacts.some(isUsableArtifact)) return finish(job.id, "succeeded", { error: artifactError, result: { ...result, status: "completed" }, resultRaw: output })
+      if (!job.draftRetry && !job.cancelRequested && !artifactError && (msg.status !== "failed" || msg.clarifications.length)) {
+        const requeued = getDb().prepare(`
+          UPDATE agent_jobs SET status = 'queued', draft_retry = 1, idempotency_key = ?,
+            hermes_run_id = NULL, lease_owner = NULL, lease_expires_at = NULL, updated_at = ?
+          WHERE id = ? AND status = 'running' AND draft_retry = 0 AND cancel_requested = 0
+        `).run(`mw-job-${job.id}-draft-retry`, now(), job.id)
+        if (Number(requeued.changes)) {
+          event(job.id, "draft_retry", missingMinutesTables ? "회의록 논의 표를 보완하기 위해 한 번 더 생성합니다." : "초안 파일 없이 종료되어 한 번 더 생성합니다.")
+          return
+        }
+      }
+      return finish(job.id, "failed", { error: artifactError ?? tableError ?? "초안 DOCX를 만들지 못했습니다. 문서 생성을 다시 시도하세요.", result, resultRaw: output })
+    }
+    if (missingMinutesTables && !artifacts.some(isUsableArtifact)) return finish(job.id, "failed", { error: tableError, result, resultRaw: output })
+    if (job.generationMode === "final" && msg.status === "needs_clarification") {
+      const afterAnswer = job.parentJobId && getJobById(job.parentJobId).generationMode === "final"
+      const blockers = msg.clarifications.map(({ question }) => question).join("\n") || msg.summary_ko.trim()
+      if (!afterAnswer && blockers) return finish(job.id, "needs_clarification", { error: artifactError, result, resultRaw: output })
+      const error = blockers
+        ? `확정에 필요한 정보가 남아 있습니다. 회의 정보나 작성 프롬프트를 보완한 뒤 다시 요청하세요.\n${blockers}`
+        : "확정에 필요한 항목을 확인하지 못했습니다. 회의 정보나 작성 프롬프트를 보완한 뒤 다시 요청하세요."
+      return finish(job.id, "failed", { error, result: { ...result, status: "failed", clarifications: [] }, resultRaw: output })
+    }
+    if (msg.status === "failed") return finish(job.id, "failed", { error: artifactError ?? msg.summary_ko, result, resultRaw: output })
     if (remainingTbd.size > 0) {
       const locations = [...remainingTbd].map((paragraph) => `• ${paragraph}`).join("\n")
       const question = `초안에 아래 TBD가 남았습니다. 해당 항목의 값을 알려주세요. 모두 미정으로 둘 경우 답변에 “${ACCEPT_REMAINING_TBD}”를 한 줄로 입력해 주세요.\n\n${locations}`
       return finish(job.id, "needs_clarification", {
+        error: artifactError,
         result: { ...result, status: "needs_clarification", summary_ko: "초안에 추가 확인이 필요한 TBD가 남았습니다.", clarifications: [...msg.clarifications, { question }] },
         resultRaw: output,
       })
     }
+    if (msg.status === "needs_clarification") {
+      const status = artifactError && !msg.clarifications.length && !msg.summary_ko.trim() ? "failed" : "needs_clarification"
+      return finish(job.id, status, { error: artifactError, result, resultRaw: output })
+    }
+    if (artifactError) return finish(job.id, "failed", { error: artifactError, result, resultRaw: output })
     // Files determine whether a document was produced. A plain-text question remains visible and can be answered.
-    if (msg.status === "needs_clarification" || artifacts.length === 0) {
+    if (artifacts.length === 0) {
+      if (job.generationMode === "final") return finish(job.id, "failed", { error: msg.summary_ko || "확정본 DOCX를 만들지 못했습니다.", result, resultRaw: output })
       return finish(job.id, "needs_clarification", { result, resultRaw: output })
     }
     return finish(job.id, "succeeded", { result, resultRaw: output })
@@ -660,9 +918,20 @@ async function driveRun(job: AgentJob, deps: WorkerDeps) {
 async function submit(job: AgentJob, deps: WorkerDeps): Promise<boolean> {
   const client = deps.client!
   try {
+    const request = runRequest(job)
+    const rows = request.requiredMinutesDiscussionRows
+    if (rows && !savedMinutesDiscussionRows(job)) {
+      transaction(getDb(), () => {
+        for (const row of rows) event(job.id, "minutes_discussion_row", JSON.stringify(row))
+        event(job.id, "minutes_discussion_table", "N616")
+      })
+    }
+    if (!minutesTableHeadings(job).length) {
+      for (const heading of request.requiredMinutesTableHeadings ?? []) event(job.id, "minutes_table_heading", heading)
+    }
     const { runId, replayed } = await client.createRun({
-      input: buildInput(runRequest(job)),
-      instructions: buildInstructions(job.task),
+      input: buildInput(request),
+      instructions: buildInstructions(job.task, job.generationMode, job.draftRetry, request.usesUploadedRecommendation),
       sessionId: job.hermesSessionId,
       idempotencyKey: job.idempotencyKey,
       model: job.meetingSnapshot?.model || undefined,

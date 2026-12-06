@@ -9,12 +9,12 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Textarea } from "@/components/ui/textarea"
-import { clarificationFor, jobSnapshotSchema, type JobSnapshot } from "@/lib/meeting-workflow/agent/ag-ui"
+import { jobSnapshotSchema, type JobSnapshot } from "@/lib/meeting-workflow/agent/ag-ui"
 import type { AgentArtifact, AgentJob, MeetingInput } from "@/lib/meeting-workflow/agent/jobs"
 import type { JobProgress } from "@/lib/meeting-workflow/agent/progress"
 import { AGENT_TASKS, AGENT_TASK_LABELS, NON_WG_HIDDEN_TASKS, taskPromptFor, type AgentTask } from "@/lib/meeting-workflow/agent/prompt"
 import { meetingGroupType, type GroupType, type Meeting, type MeetingInput as MeetingFormInput } from "@/lib/meeting-workflow/schemas"
-import { INPUT_EXTS, MAX_INPUT_BYTES, MAX_UPLOAD_FILES, MAX_UPLOAD_TOTAL_BYTES } from "@/lib/meeting-workflow/file-limits"
+import { INPUT_EXTS, MAX_INPUT_BYTES, MAX_UPLOAD_FILES, MAX_UPLOAD_TOTAL_BYTES, RESOLUTION_RECOMMENDATION_NOTE } from "@/lib/meeting-workflow/file-limits"
 import { formatLocalDateTime } from "@/lib/meeting-workflow/format"
 import { ChevronDown, ChevronRight, Trash2 } from "lucide-react"
 import { api } from "./api"
@@ -24,7 +24,11 @@ import { InputContributions } from "./input-contributions"
 import { MeetingTemplateControls } from "./meeting-template-controls"
 import { WorkItemDecisions } from "./work-item-decisions"
 
-type Overview = { jobs: Array<AgentJob & { progress?: JobProgress }>; inputs: MeetingInput[]; documents: AgentArtifact[] }
+type Overview = {
+  jobs: Array<AgentJob & { progress?: JobProgress }>
+  inputs: MeetingInput[]
+  documents: AgentArtifact[]
+}
 type Draft = { prompt: string; inputIds: string[]; wgListId?: string; scListId?: string }
 type ListSlot = "wgListId" | "scListId"
 const LIST_SLOTS: Array<{ key: ListSlot; label: string; hint: string }> = [
@@ -94,7 +98,6 @@ export function HermesWorkspace({
   const [showAllCnFields, setShowAllCnFields] = useState(false)
   const [promptOpen, setPromptOpen] = useState<Partial<Record<AgentTask, boolean>>>({})
   const [snapshot, setSnapshot] = useState<JobSnapshot | null>(null)
-  const [reply, setReply] = useState<{ jobId: string; text: string } | null>(null)
   const appliedLoad = useRef(0)
   const nextLoad = useRef(0)
   const groupType: GroupType = meeting ? meetingGroupType(meeting) : "WG"
@@ -109,23 +112,19 @@ export function HermesWorkspace({
     if (res.ok) { setData(res.body); setError("") }
     else setError(res.error)
   }, [meetingId])
-  const jobs = data?.jobs.filter((j) => j.task === task) ?? []
+  const jobs = data?.jobs.filter((j) => j.task === task && j.generationMode !== "final") ?? []
   const latestJob = jobs[0]
   const pendingJob = jobs.find((j) => ACTIVE.includes(j.status))
   const observed = snapshot?.jobId === pendingJob?.id ? snapshot : null
   const activeJob = pendingJob && (!observed || ACTIVE.includes(observed.status)) ? pendingJob : undefined
   const progress = observed?.progress ?? activeJob?.progress
-  const question = latestJob && !activeJob
-    ? (observed?.jobId === latestJob.id ? observed.clarification : clarificationFor(latestJob))
-    : null
-  const answer = reply?.jobId === latestJob?.id ? reply?.text ?? "" : ""
   const pendingJobId = pendingJob?.id
   useEffect(() => {
     if (!pendingJobId || showContributions) return
     const events = new EventSource(`/api/meetings/${meetingId}/agent-jobs/${pendingJobId}/events`)
     const refresh = () => { events.close(); void load() }
     const fallback = () => {
-      setSnapshot((current) => current?.jobId === pendingJobId ? null : current)
+      setSnapshot((current) => current?.jobId === pendingJobId && ACTIVE.includes(current.status) ? null : current)
       refresh()
     }
     events.onmessage = ({ data }) => {
@@ -208,21 +207,24 @@ export function HermesWorkspace({
       } else setMessage(res.error)
     } finally { uploading.current = false; setBusy(false) }
   }
-  async function uploadList(slot: ListSlot, file: File | undefined) {
+  async function uploadSource(slot: ListSlot | "recommendation", file: File | undefined) {
     if (!file || busy || uploading.current) return
-    if (file.name.split(".").pop()?.toLowerCase() !== "csv") { setMessage(`${file.name}: CSV 파일만 올릴 수 있습니다.`); return }
+    const extension = slot === "recommendation" ? "docx" : "csv"
+    if (file.name.split(".").pop()?.toLowerCase() !== extension) { setMessage(`${file.name}: ${extension.toUpperCase()} 파일만 올릴 수 있습니다.`); return }
     if (file.size === 0 || file.size > MAX_INPUT_BYTES) { setMessage(`${file.name}: 비어 있지 않은 10MB 이하 파일을 올리세요.`); return }
     uploading.current = true
     setBusy(true)
     try {
       const form = new FormData()
       form.append("files", file)
-      form.append("note", LIST_NOTES[slot])
+      form.append("note", slot === "recommendation" ? RESOLUTION_RECOMMENDATION_NOTE : LIST_NOTES[slot])
       const res = await api<{ inputs: MeetingInput[]; meeting?: Meeting }>(`/api/meetings/${meetingId}/inputs`, { form })
       if (!res.ok) { setMessage(res.error); return }
       if (res.body.meeting) onMeetingChange?.(res.body.meeting)
-      const id = res.body.inputs[0]?.id
-      setDrafts((all) => ({ ...all, final_agenda: { ...(all.final_agenda ?? defaultDraft("final_agenda", groupType)), [slot]: id } }))
+      if (slot !== "recommendation") {
+        const id = res.body.inputs[0]?.id
+        setDrafts((all) => ({ ...all, final_agenda: { ...(all.final_agenda ?? defaultDraft("final_agenda", groupType)), [slot]: id } }))
+      }
       setMessage(`${file.name}을(를) 올렸습니다.`)
       await load()
     } finally { uploading.current = false; setBusy(false) }
@@ -249,30 +251,16 @@ export function HermesWorkspace({
       const res = await api<{ job: AgentJob; deduplicated: boolean }>(`/api/meetings/${meetingId}/agent-jobs`, {
         json: {
           task,
+          generationMode: "draft",
           instruction: draft.prompt,
           inputIds: noAttach ? [] : task === "final_agenda" && groupType === "WG" ? [listIdFor("wgListId"), listIdFor("scListId")] : draft.inputIds.filter((id) => data?.inputs.some((f) => f.id === id)),
         },
       })
       if (res.ok) {
-        setMessage(res.body.deduplicated ? "진행 중인 같은 요청을 표시합니다." : "Hermes에 요청했습니다.")
+        setMessage(res.body.deduplicated ? "이미 요청한 작업을 표시합니다." : "문서 생성을 요청했습니다.")
         edit({ inputIds: [] })
         await load()
       } else setMessage(res.error)
-    } finally { setBusy(false) }
-  }
-  async function answerQuestion() {
-    if (!latestJob || !question || !answer.trim() || generationBlocked || busy) return
-    setBusy(true)
-    try {
-      if (task === "calling_notice" && !(await saveCallingNoticeFields())) return
-      const res = await api(`/api/meetings/${meetingId}/agent-jobs`, {
-        json: { task, parentJobId: latestJob.id, resume: [{ interruptId: question.id, status: "resolved", payload: answer }] },
-      })
-      if (res.ok) {
-        setReply(null)
-        setMessage("Hermes에 답변을 보내고 문서 생성을 이어서 요청했습니다.")
-      } else setMessage(res.error)
-      await load()
     } finally { setBusy(false) }
   }
   async function action(job: AgentJob, name: "cancel" | "ack-unknown") {
@@ -296,7 +284,8 @@ export function HermesWorkspace({
   const resolutionsSrcTask = groupType === "WG" ? "draft_recommendations" : "meeting_minutes"
   const resolutionsSrcLabel = groupType === "WG" ? "Recommendations" : "Meeting Minutes"
   const latestRecommendation = data?.documents.find((d) => d.task === resolutionsSrcTask)
-  const recommendationMissing = task === "draft_resolutions" && !latestRecommendation
+  const uploadedRecommendation = groupType === "WG" ? data?.inputs.find((file) => file.note === RESOLUTION_RECOMMENDATION_NOTE) : undefined
+  const recommendationMissing = task === "draft_resolutions" && !uploadedRecommendation && !latestRecommendation
   const applicableCnFields = meeting ? CALLING_NOTICE_FIELDS.filter((f) => !f.when || f.when(meeting)) : []
   const missingCnFields = meeting
     ? applicableCnFields.filter((f) => !(meeting[f.key] ?? "").trim())
@@ -394,7 +383,7 @@ export function HermesWorkspace({
                       <Button type="button" variant="ghost" size="icon" className="ml-auto h-7 w-7 shrink-0 text-muted-foreground hover:text-red-600" aria-label={`${slot.label} 파일 삭제`} title="파일 삭제" disabled={busy} onClick={() => void remove("inputs", file.id, file.originalName)}><Trash2 className="h-4 w-4" aria-hidden="true" /></Button>
                     </div>
                   ) : <p className="text-sm text-amber-700">아직 올리지 않았습니다.</p>}
-                  <Input id={`list-${slot.key}`} aria-label={slot.label} type="file" accept=".csv,text/csv" disabled={busy} onChange={(e) => { const f = e.currentTarget.files?.[0]; e.currentTarget.value = ""; void uploadList(slot.key, f) }} />
+                  <Input id={`list-${slot.key}`} aria-label={slot.label} type="file" accept=".csv,text/csv" disabled={busy} onChange={(e) => { const f = e.currentTarget.files?.[0]; e.currentTarget.value = ""; void uploadSource(slot.key, f) }} />
                 </div>
               )
             })}
@@ -410,10 +399,26 @@ export function HermesWorkspace({
           />
         ) : null}
         {task === "draft_resolutions" ? (
-          <div className="rounded-lg border bg-muted/20 p-3 text-sm" data-testid="resolutions-source">
-            {latestRecommendation
+          <div className="space-y-3 rounded-lg border bg-muted/20 p-3 text-sm" data-testid="resolutions-source">
+            {uploadedRecommendation ? (
+              <div className="flex flex-wrap items-center gap-2">
+                <span>사용할 수정본</span>
+                <a href={`/api/meetings/${meetingId}/inputs/${uploadedRecommendation.id}/download`} className="min-w-0 break-all underline">{uploadedRecommendation.originalName}</a>
+                <Button type="button" variant="ghost" size="icon" className="h-7 w-7 shrink-0 text-muted-foreground hover:text-red-600" aria-label="수정한 Recommendation 삭제" disabled={busy} onClick={() => void remove("inputs", uploadedRecommendation.id, uploadedRecommendation.originalName)}><Trash2 className="h-4 w-4" aria-hidden="true" /></Button>
+              </div>
+            ) : latestRecommendation
               ? <p>자동 입력: <a href={download(meetingId, latestRecommendation.id)} className="break-all underline">{latestRecommendation.fileName}</a> <span className="text-muted-foreground">({formatLocalDateTime(latestRecommendation.createdAt)} {resolutionsSrcLabel})</span> — {groupType === "WG" ? "이 중 SC 결의가 필요한 권고만 선별합니다." : "회의록에서 SC에 제안할 결의만 고릅니다."}</p>
-              : <p className="text-amber-700">{resolutionsSrcLabel} 문서가 없습니다. 먼저 {resolutionsSrcLabel}를 만드세요.</p>}
+              : <p className="text-amber-700">{groupType === "WG" ? "수정한 Recommendation을 올리거나 Recommendations 탭에서 문서를 만드세요." : "먼저 Meeting Minutes 문서를 만드세요."}</p>}
+            {groupType === "WG" ? (
+              <div className="space-y-2">
+                <Label htmlFor="resolution-recommendation">수정한 Recommendation (DOCX)</Label>
+                <Input id="resolution-recommendation" type="file" accept=".docx" disabled={busy} onChange={(event) => {
+                  const file = event.currentTarget.files?.[0]
+                  event.currentTarget.value = ""
+                  void uploadSource("recommendation", file)
+                }} />
+              </div>
+            ) : null}
           </div>
         ) : null}
         {task === "draft_recommendations" ? (
@@ -466,28 +471,30 @@ export function HermesWorkspace({
         {activeJob && progress ? (
           <JobProgressView progress={progress} startedAt={observed?.startedAt ?? activeJob.startedAt} createdAt={activeJob.createdAt} active={true} />
         ) : null}
-        {question && latestJob ? (
-          <form className="space-y-3 rounded-lg border bg-muted/30 p-4" aria-label="Hermes 추가 질문" onSubmit={(event) => { event.preventDefault(); void answerQuestion() }}>
-            <h3 className="font-semibold">Hermes 추가 질문</h3>
-            <p className="whitespace-pre-wrap break-words text-sm">{question.message}</p>
-            <Label htmlFor={`hermes-answer-${latestJob.id}`}>Hermes에 보낼 답변</Label>
-            <Textarea id={`hermes-answer-${latestJob.id}`} value={answer} rows={3} maxLength={question.responseSchema.maxLength} disabled={busy} onChange={(event) => setReply({ jobId: latestJob.id, text: event.target.value })} />
-            <Button type="submit" disabled={busy || generationBlocked || !answer.trim()}>답변하고 이어서 생성</Button>
-          </form>
-        ) : null}
-        {!activeJob && latestJob?.error ? <p className="text-sm text-red-600">{latestJob.error}</p> : null}
-        {!activeJob && latestJob?.status === "needs_clarification" && !question ? <p role="status" className="text-sm">Hermes가 문서나 추가 질문을 반환하지 않았습니다.</p> : null}
+        {!activeJob && latestJob?.error ? <p className="whitespace-pre-line text-sm text-red-600">{latestJob.error}</p> : null}
         {generationBlocked ? <p className="text-sm text-amber-700">시간표 변경사항을 저장하거나 취소한 뒤 문서를 생성하세요.</p> : null}
         {message ? <p role="status" className="text-sm">{message}</p> : null}
       </section>
       <section className="space-y-3" aria-label="생성 문서">
         <h2 className="font-semibold">생성 문서</h2>
         {!documents.length ? <p className="text-sm text-muted-foreground">아직 생성된 문서가 없습니다.</p> : null}
-        <ul className="space-y-2">{documents.map((file) => <li key={file.id} className="flex flex-wrap items-center justify-between gap-2 rounded border p-3 text-sm">
-          <a href={download(meetingId, file.id)} className="break-all underline">{file.fileName}</a>
-          <span className="flex items-center gap-1 text-muted-foreground">{formatLocalDateTime(file.createdAt)}
-            <Button type="button" variant="ghost" size="icon" className="h-7 w-7 text-muted-foreground hover:text-red-600" aria-label={`${file.fileName} 삭제`} disabled={busy} onClick={() => void remove("artifacts", file.id, file.fileName)}><Trash2 className="h-4 w-4" aria-hidden="true" /></Button>
-          </span>
+        <ul className="space-y-2">{documents.map((file) => <li key={file.id} className="space-y-2 rounded border p-3 text-sm">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex min-w-0 flex-wrap items-center gap-2">
+              {file.generationMode === "final" ? <span className="text-muted-foreground">확정본</span> : null}
+              <a href={download(meetingId, file.id)} className="break-all underline">{file.fileName}</a>
+            </div>
+            <div className="flex flex-wrap items-center gap-1 text-muted-foreground">
+              <span>{formatLocalDateTime(file.createdAt)}</span>
+              <Button type="button" variant="ghost" size="icon" className="h-7 w-7 text-muted-foreground hover:text-red-600" aria-label={`${file.fileName} 삭제`} disabled={busy} onClick={() => void remove("artifacts", file.id, file.fileName)}><Trash2 className="h-4 w-4" aria-hidden="true" /></Button>
+            </div>
+          </div>
+          {file.checks.reviewItems?.length ? (
+            <details open={file.id === documents[0]?.id} className="rounded bg-amber-50 p-2 text-amber-950 dark:bg-amber-950 dark:text-amber-100">
+              <summary className="cursor-pointer">확인 필요 항목 ({file.checks.reviewItems.length}개)</summary>
+              <ul className="mt-1 list-disc space-y-1 break-words pl-5">{file.checks.reviewItems.map((item) => <li key={item}>{item}</li>)}</ul>
+            </details>
+          ) : null}
         </li>)}</ul>
       </section>
       </>}

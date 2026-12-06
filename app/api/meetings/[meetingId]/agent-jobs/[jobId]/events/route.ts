@@ -40,7 +40,7 @@ export const GET = route<{ meetingId: string; jobId: string }>((req, params) => 
 
       function update(job: typeof initialJob) {
         const clarification = clarificationFor(job)
-        const snapshot = jobSnapshotSchema.parse({ jobId, status: job.status, startedAt: job.startedAt, progress: jobProgress(job), clarification })
+        const snapshot = jobSnapshotSchema.parse({ jobId, status: job.status, startedAt: job.startedAt, progress: jobProgress(job), clarification, error: job.error })
         const serialized = JSON.stringify(snapshot)
         if (serialized !== previous) {
           send({ type: EventType.STATE_SNAPSHOT, snapshot })

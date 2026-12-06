@@ -20,7 +20,8 @@ export function hostAllowed(host: string | null): boolean {
   if (LOCAL_HOSTS.has(hostname.toLowerCase())) return true
   const tailnetIP = configuredIP(process.env.MEETING_WORKFLOW_TAILNET_IP, /^100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}$/)
   const lanIP = configuredIP(process.env.MEETING_WORKFLOW_LAN_IP, /^(?:10\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])|192\.168)\.\d{1,3}\.\d{1,3}$/)
-  return (!!tailnetIP && hostname === tailnetIP) || (!!lanIP && hostname === lanIP)
+  const publicHost = (process.env.MEETING_WORKFLOW_PUBLIC_HOST || "").trim().toLowerCase()
+  return (!!tailnetIP && hostname === tailnetIP) || (!!lanIP && hostname === lanIP) || (!!publicHost && hostname === publicHost)
 }
 
 /** 환경변수의 IPv4가 허용 대역 형식이고 각 자리가 255 이하일 때만 사용한다. */

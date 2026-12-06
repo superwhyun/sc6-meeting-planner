@@ -21,6 +21,21 @@ describe("inspectTemplate", () => {
     })
   })
 
+  it("keeps descriptions of fields inside a loop", async () => {
+    const template = await createDocx([
+      "{{#rows}}",
+      "{{no: Row number}}",
+      "{{text}}",
+      "{{no}}",
+      "{{/rows}}",
+    ])
+
+    expect(inspectTemplate(template)).toMatchObject({
+      ok: true,
+      placeholders: [{ key: "rows", isLoop: true, fields: ["no", "text"], fieldDescriptions: { no: "Row number" } }],
+    })
+  })
+
   it("surfaces unmatched loop tags from the DOCX parser", async () => {
     const template = await createDocx(["{{#items}}", "{{name}}"])
 

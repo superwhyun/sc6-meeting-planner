@@ -108,6 +108,9 @@ export function inspectTemplate(buffer: DocumentBytes): TemplateInspection {
         if (!loopEntry.fields.includes(rawKey)) {
           loopEntry.fields.push(rawKey)
         }
+        if (description && !loopEntry.fieldDescriptions?.[rawKey]) {
+          loopEntry.fieldDescriptions = { ...loopEntry.fieldDescriptions, [rawKey]: description }
+        }
       }
       // 루프 밖에 있는 일반 플레이스홀더
       else {

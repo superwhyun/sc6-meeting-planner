@@ -35,6 +35,7 @@ export type Contribution = {
   number: string | null
   /** 사용자가 직접 지정한 번호면 true (자동 번호는 이 번호를 건너뛴다) */
   manualNumber: boolean
+  outputNumberExcluded?: boolean
 }
 
 type Row = Record<string, unknown>
@@ -84,7 +85,11 @@ export function computeOutputAllocation(meetingId: string): {
        WHERE c.meeting_id = ? AND c.kind = 'output' ORDER BY c.created_at ASC, c.rowid ASC`,
     )
     .all(meetingId) as Row[]
-  const workItems = getMeetingWorkItemsOverview(meetingId).items.filter((w) => w.category !== "excluded")
+  const items = getMeetingWorkItemsOverview(meetingId).items
+  const workItems = items.filter((w) => w.category !== "excluded")
+  const excludedItems = new Set(items.filter((w) => w.outputNumberExcluded).map((w) => w.id))
+  const isExcluded = (row: Row) => excludedItems.has(String(row.work_item_id))
+  const withoutNumber = (row: Row): Contribution => isExcluded(row) ? { ...rowTo(row), outputNumberExcluded: true } : rowTo(row)
   const order = new Map(workItems.map((w, i) => [w.id, i]))
   const byWiRows = new Map<string, Row[]>()
   const otherRows: Row[] = []
@@ -105,11 +110,15 @@ export function computeOutputAllocation(meetingId: string): {
   if (locked) {
     const usedNumbers = new Set<number>()
     for (const r of rows) {
-      if (r.fixed_no != null) usedNumbers.add(Number(r.fixed_no))
+      if (r.fixed_no != null && !isExcluded(r)) usedNumbers.add(Number(r.fixed_no))
     }
     let cursor = start ?? 1
     for (const w of workItems) {
       const wiRows = byWiRows.get(w.id) ?? []
+      if (w.outputNumberExcluded) {
+        outputs.push(...wiRows.map(withoutNumber))
+        continue
+      }
       const hasInput = inputWiSet.has(w.id)
       if (wiRows.length > 0) {
         const nums: string[] = []
@@ -127,22 +136,26 @@ export function computeOutputAllocation(meetingId: string): {
       }
     }
     for (const r of otherRows) {
-      outputs.push({ ...rowTo(r), number: r.fixed_no == null ? null : `N${Number(r.fixed_no)}` })
+      outputs.push(isExcluded(r) ? withoutNumber(r) : { ...rowTo(r), number: r.fixed_no == null ? null : `N${Number(r.fixed_no)}` })
     }
     return { outputs, byWorkItem }
   }
 
   if (start === null) {
     for (const w of workItems) {
-      for (const r of byWiRows.get(w.id) ?? []) outputs.push({ ...rowTo(r), number: null })
+      for (const r of byWiRows.get(w.id) ?? []) outputs.push(withoutNumber(r))
     }
-    for (const r of otherRows) outputs.push({ ...rowTo(r), number: null })
+    for (const r of otherRows) outputs.push(withoutNumber(r))
     return { outputs, byWorkItem }
   }
 
   let cursor = start
   for (const w of workItems) {
     const wiRows = byWiRows.get(w.id) ?? []
+    if (w.outputNumberExcluded) {
+      outputs.push(...wiRows.map(withoutNumber))
+      continue
+    }
     const hasInput = inputWiSet.has(w.id)
     if (wiRows.length > 0) {
       const nums: string[] = []
@@ -157,7 +170,7 @@ export function computeOutputAllocation(meetingId: string): {
     }
   }
   for (const r of otherRows) {
-    outputs.push({ ...rowTo(r), number: `N${cursor++}` })
+    outputs.push(isExcluded(r) ? withoutNumber(r) : { ...rowTo(r), number: `N${cursor++}` })
   }
   return { outputs, byWorkItem }
 }
@@ -234,11 +247,10 @@ export function setContributionNumbersLocked(meetingId: string, locked: boolean,
     if (locked && startNumber(rawStart) === null) {
       throw new WorkflowError(400, kind === "output" ? "먼저 시작 결과문서 번호를 입력하세요" : "먼저 시작 기고서 번호를 입력하세요")
     }
-    const current = locked ? listContributions(meetingId, kind) : []
     try {
       return transaction(getDb(), () => {
         const db = getDb()
-        if (locked) for (const c of current) db.prepare("UPDATE meeting_contributions SET fixed_no = ? WHERE id = ?").run(Number(c.number!.slice(1)), c.id)
+        if (locked) for (const c of listContributions(meetingId, kind)) db.prepare("UPDATE meeting_contributions SET fixed_no = ? WHERE id = ?").run(c.number === null ? null : Number(c.number.slice(1)), c.id)
         else db.prepare("UPDATE meeting_contributions SET fixed_no = NULL WHERE meeting_id = ? AND kind = ?").run(meetingId, kind)
         return updateMeeting(
           meetingId,
@@ -265,8 +277,11 @@ export function addContribution(
   const title = String(meta.title ?? "").trim().slice(0, 500)
   const submitterName = String(meta.submitterName ?? "").trim().slice(0, 200)
   const submitterEmail = String(meta.submitterEmail ?? "").trim().slice(0, 320)
+  let outputNumberExcluded = false
   if (workItemId) {
-    if (!getMeetingWorkItemsOverview(meetingId).items.some((i) => i.id === workItemId)) throw new WorkflowError(404, "Work Item을 찾을 수 없습니다")
+    const item = getMeetingWorkItemsOverview(meetingId).items.find((i) => i.id === workItemId)
+    if (!item) throw new WorkflowError(404, "Work Item을 찾을 수 없습니다")
+    outputNumberExcluded = kind === "output" && item.outputNumberExcluded
   } else if (!title) {
     throw new WorkflowError(400, "문서 제목을 입력하세요")
   }
@@ -275,7 +290,7 @@ export function addContribution(
   const isLocked = kind === "output" ? meeting.outputNumbersLocked : meeting.contributionNumbersLocked
   const rawStart = kind === "output" ? meeting.outputStartNo : meeting.contributionStartNo
   let reservedOutputNo: number | null = null
-  if (kind === "output" && isLocked && workItemId) {
+  if (kind === "output" && isLocked && workItemId && !outputNumberExcluded) {
     const pre = computeOutputAllocation(meetingId)
     const existingForWi = pre.outputs.filter((c) => c.workItemId === workItemId)
     const reserved = pre.byWorkItem[workItemId]?.[0]
@@ -292,7 +307,7 @@ export function addContribution(
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .run(id, meetingId, kind, workItemId, title, submitterName, submitterEmail, input.id, new Date().toISOString())
-  if (isLocked) {
+  if (isLocked && !outputNumberExcluded) {
     if (reservedOutputNo !== null) {
       getDb().prepare("UPDATE meeting_contributions SET fixed_no = ? WHERE id = ?").run(reservedOutputNo, id)
     } else if (kind === "output") {
@@ -338,17 +353,24 @@ export function deleteContribution(meetingId: string, id: string) {
 export function contributionsZip(meetingId: string, kind: ContributionKind = "input"): { bytes: Uint8Array; fileName: string } {
   const list = listContributions(meetingId, kind)
   if (!list.length) throw new WorkflowError(404, kind === "output" ? "등록된 결과문서가 없습니다" : "등록된 기고서가 없습니다")
-  if (list.some((c) => !c.number)) throw new WorkflowError(400, kind === "output" ? "먼저 시작 결과문서 번호를 입력하세요" : "먼저 시작 기고서 번호를 입력하세요")
+  if (list.some((c) => !c.number && !c.outputNumberExcluded)) throw new WorkflowError(400, kind === "output" ? "먼저 시작 결과문서 번호를 입력하세요" : "먼저 시작 기고서 번호를 입력하세요")
   const zip = new PizZip()
-  list.sort((a, b) => Number(a.number!.slice(1)) - Number(b.number!.slice(1)))
+  const sortNumber = (c: Contribution) => c.number ? Number(c.number.slice(1)) : Number.MAX_SAFE_INTEGER
+  list.sort((a, b) => sortNumber(a) - sortNumber(b))
   for (const c of list) {
     const r = getDb().prepare("SELECT stored_rel_path FROM meeting_inputs WHERE id = ?").get(c.inputId) as Row
-    const prefix = `${c.number}-`
-    const entryName = c.fileName.toUpperCase().startsWith(prefix.toUpperCase()) ? c.fileName : `${prefix}${c.fileName}`
+    const prefix = c.number ? `${c.number}-` : ""
+    const name = c.fileName.toUpperCase().startsWith(prefix.toUpperCase()) ? c.fileName : `${prefix}${c.fileName}`
+    const extension = name.match(/\.[^.]+$/)?.[0] ?? ""
+    const base = extension ? name.slice(0, -extension.length) : name
+    let entryName = name
+    for (let index = 2; zip.file(entryName); index++) entryName = `${base}-${index}${extension}`
     zip.file(entryName, readStored(String(r.stored_rel_path)))
   }
   const bytes = new Uint8Array(zip.generate({ type: "nodebuffer", compression: "DEFLATE" }))
   const label = kind === "output" ? "OutputDocs" : "Contributions"
   const name = getMeeting(meetingId).group.trim().replace(/\s+/g, "") || label
-  return { bytes, fileName: `${name}-${label}-${list[0].number}-${list[list.length - 1].number}.zip` }
+  const numbered = list.filter((c) => c.number)
+  const range = numbered.length ? `-${numbered[0].number}-${numbered.at(-1)?.number}` : ""
+  return { bytes, fileName: `${name}-${label}${range}.zip` }
 }

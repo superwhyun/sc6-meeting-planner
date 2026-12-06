@@ -2,6 +2,7 @@ import { ResumeEntrySchema } from "@ag-ui/core/schemas"
 import { z } from "zod"
 
 import type { AgentJob } from "./jobs.ts"
+import { clarificationQuestions } from "./prompt.ts"
 
 const clarificationSchema = z.object({
   id: z.string().min(1),
@@ -26,15 +27,22 @@ export const jobSnapshotSchema = z.object({
     outputs: z.array(z.string()),
   }),
   clarification: clarificationSchema.nullable(),
+  error: z.string().nullable().optional(),
 })
 
 type Clarification = z.infer<typeof clarificationSchema>
 export type JobSnapshot = z.infer<typeof jobSnapshotSchema>
+export type PendingClarification = Pick<AgentJob, "task" | "createdAt" | "error" | "generationMode"> & {
+  jobId: string
+  clarification: Clarification
+}
 
-export function clarificationFor(job: Pick<AgentJob, "id" | "status" | "result">): Clarification | null {
-  if (job.status !== "needs_clarification") return null
-  const questions = job.result?.clarifications?.map(({ question }) => question.trim()).filter(Boolean)
-  const message = questions?.join("\n") || job.result?.summary_ko?.trim()
+export function clarificationFor(job: Pick<AgentJob, "id" | "status" | "result" | "generationMode">): Clarification | null {
+  if (job.generationMode === "draft" || (job.generationMode === "final" && job.status !== "needs_clarification")) return null
+  if (job.status !== "needs_clarification" && job.status !== "failed") return null
+  const questions = clarificationQuestions(job.result?.clarifications)
+  const summary = job.status === "needs_clarification" || job.result?.status === "needs_clarification" ? job.result?.summary_ko?.trim() : ""
+  const message = questions.join("\n") || summary
   if (!message) return null
   return {
     id: `${job.id}:clarification`,

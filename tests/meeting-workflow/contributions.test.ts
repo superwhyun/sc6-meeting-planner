@@ -7,6 +7,7 @@ import PizZip from "pizzip"
 
 import { GET as zipRoute } from "../../app/api/meetings/[meetingId]/contributions/download/route.ts"
 import { POST as lockRoute } from "../../app/api/meetings/[meetingId]/contributions/lock/route.ts"
+import { PUT as workItemRoute } from "../../app/api/meetings/[meetingId]/work-items/route.ts"
 import { buildHermesWorkItemsPayload, syncWorkItemsFromSheet } from "../../lib/meeting-workflow/work-items.ts"
 import { createMeeting, updateMeeting } from "../../lib/meeting-workflow/service.ts"
 import { ctx, freshDataDir, req, TEST_MEETING } from "./helpers.ts"
@@ -205,5 +206,46 @@ describe("Input Contribution", () => {
     expect(item1.outputDocuments.map((c) => c.number)).toEqual(["N604"])
     expect(payload.otherInputContributions).toMatchObject([{ number: "N592", decisionNote: "Noted. Draft reply in N606." }])
     expect(payload.otherOutputDocuments.map((c) => c.number)).toEqual(["N606"])
+  })
+
+  it("skips output numbering for OSD-only work items and keeps their input numbering", async () => {
+    const m = createMeeting({ ...TEST_MEETING, contributionStartNo: "N590", outputStartNo: "N604" })
+    const [osd, regular] = syncWorkItemsFromSheet(m.id, { fetcher: () => [
+      ["Reference", "Document title", "Current stage"],
+      ["ISO/IEC PWI 11111", "TEST OSD", "00.00"],
+      ["ISO/IEC PWI 22222", "TEST numbered", "00.00"],
+    ] }).items
+    await post(m.id, { workItemId: osd.id }, "osd-input.txt")
+    await post(m.id, { workItemId: regular.id }, "regular-input.txt")
+    const setExcluded = (outputNumberExcluded: boolean) => workItemRoute(req(`/api/meetings/${m.id}/work-items`, {
+      method: "PUT", body: { workItemId: osd.id, outputNumberExcluded },
+    }), ctx({ meetingId: m.id }))
+    const list = async () => (await listRoute(req(`/api/meetings/${m.id}/contributions?kind=output`), ctx({ meetingId: m.id }))).json()
+    expect((await list()).outputNumbersByWorkItem).toEqual({ [osd.id]: ["N604"], [regular.id]: ["N605"] })
+    expect((await setExcluded(true)).status).toBe(200)
+    expect((await list()).outputNumbersByWorkItem).toEqual({ [regular.id]: ["N604"] })
+    expect((await list()).inputs.map((c: { number: string }) => c.number)).toEqual(["N590", "N591"])
+    expect(buildHermesWorkItemsPayload(m.id)).toMatchObject({
+      items: expect.arrayContaining([expect.objectContaining({ shortId: osd.shortId, outputNumberExcluded: true, assignedOutputNumbers: [] })]),
+    })
+
+    const lock = (locked: boolean) => lockRoute(req(`/api/meetings/${m.id}/contributions/lock?kind=output`, {
+      method: "POST", body: { locked, kind: "output" },
+    }), ctx({ meetingId: m.id }))
+    await post(m.id, { kind: "output", workItemId: regular.id }, "regular-out.txt")
+    expect((await lock(true)).status).toBe(200)
+    expect((await setExcluded(false)).status).toBe(409)
+    await post(m.id, { kind: "output", workItemId: osd.id }, "osd-notes.txt")
+    await post(m.id, { kind: "output", title: "Other output" }, "other-out.txt")
+    expect((await list()).outputs).toMatchObject([
+      { fileName: "osd-notes.txt", number: null, outputNumberExcluded: true },
+      { fileName: "regular-out.txt", number: "N604" },
+      { fileName: "other-out.txt", number: "N605" },
+    ])
+    const zip = await zipRoute(req(`/api/meetings/${m.id}/contributions/download?kind=output`), ctx({ meetingId: m.id }))
+    expect(Object.keys(new PizZip(Buffer.from(await zip.arrayBuffer())).files)).toEqual(["N604-regular-out.txt", "N605-other-out.txt", "osd-notes.txt"])
+    expect((await lock(false)).status).toBe(200)
+    expect((await setExcluded(false)).status).toBe(200)
+    expect((await list()).outputNumbersByWorkItem).toEqual({ [osd.id]: ["N604"], [regular.id]: ["N605"] })
   })
 })

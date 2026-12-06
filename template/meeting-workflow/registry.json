@@ -224,36 +224,33 @@
       "file": "template/meeting-workflow/sc6-meeting-minutes-workflow-v1.docx",
       "status": "workflow_copy",
       "source": {
-        "file": "template/template-miutes-jtc 1-sc 6.docx",
-        "sha256": "cd5a8d03bfada9af877b58c0f77fe9e75f8559e64f9dedd687d67551ef46d366"
+        "file": "[WG7-N616] Meeting Minutes of WG 7.docx",
+        "sha256": "e48fa813747638a4c21da7ca5914b41fe1e67c3a531b78458f588c890d9cf6c4"
       },
       "transforms": [
-        "header1/header2 고정 AHG 4 N18·N17 및 2026-02-24 → {{group-id}}, {{submission-date}} placeholder",
-        "Welcome 본문 고정 [SC6_AHG4_N14] 및 외부 링크 제거 → {{agenda-doc-number}}",
-        "여러 문단에 걸친 placeholder 태그를 단일 문단으로 정리",
-        "서명란 고정 이름/날짜 → {{convenor-name}}, {{group-id}}, {{submission-date}}",
-        "Annex A 고정 AHG 4 회의/Zoom/일정/안건 → {{group-id}}, {{group-name}}, {{meeting-date}}, {{meeting-venue}}, {{annex-remote-info}}, {{annex-agenda}}",
-        "docProps 작성자 일반화 및 AHG 4 전용 하이퍼링크 관계 제거"
+        "WG 7 N616 원본의 제목, 섹션, 본문 논의 표 및 Annex A 시간표 서식 보존",
+        "예시 회의의 본문을 입력 필드로 치환하고 예시 참가자, 결정, 일정 및 작성자 속성 제거",
+        "No. / Work Item / Discussion / Decisions 표에 논의 행 반복. 산출문서 번호는 결정 문장에 기재",
+        "Annex A는 회의에 저장된 일정이 있을 때 표시",
+        "작성 지침은 각 placeholder 설명({{key:설명}}, 반복 표는 필드 설명)에 기재"
       ],
-      "description": "ISO/IEC JTC 1/SC 6 Meeting Minutes with Annex A (venue, remote access, agenda): participants, welcome & ISO/IEC Codes of Conduct, background overview, discussions, presentation reference, next meeting, actions and Annex A.",
-      "sha256": "e41ee812d9f5a96493d5222bc491ec2e2140e63672cfb20f26ecf46a724997f6",
+      "description": "WG 7 N616 Meeting Minutes layout with a single Discussion table for input references, work items, discussion and decisions, and an optional Annex A timetable.",
+      "sha256": "d409be9e21bb442847b67adb4d9ac977271d3848ffb9e4ccb388f97da32e0898",
       "placeholders": [
         "group-id",
         "group-name",
-        "meeting-num",
         "meeting-date",
         "meeting-venue",
         "convenor-name",
         "participants-list",
-        "agenda-doc-number",
-        "meeting-background",
+        "welcome-note",
+        "discussion-rows",
         "meeting-details",
-        "meeting-material-number",
         "next-meeting-details",
         "action-plan",
         "submission-date",
-        "annex-remote-info",
-        "annex-agenda"
+        "timetable-annex",
+        "minutes-timetable"
       ]
     }
   ]

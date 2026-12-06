@@ -1,4 +1,5 @@
 export const INPUT_EXTS = ["xlsx", "docx", "pdf", "txt", "md", "csv"] as const
+export const RESOLUTION_RECOMMENDATION_NOTE = "resolutions:recommendation"
 /** Input Contribution(기고서) 업로드는 발표자료(pptx)도 받는다. */
 export const CONTRIBUTION_EXTS = [...INPUT_EXTS, "pptx"] as const
 export type InputExt = (typeof CONTRIBUTION_EXTS)[number]
